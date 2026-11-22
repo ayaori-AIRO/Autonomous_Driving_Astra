@@ -3,7 +3,7 @@
 - 시뮬레이터 속 한양대 ERICA 캠퍼스 한 바퀴(2891 m, 곡선·사다리꼴 구간 포함) 자율주행
 - 카메라 영상 처리(OpenCV/CNN) + ROS2 제어
 - 판마다 미션 8개 무작위 배치
-- 이 저장소에는 시뮬레이터와 ROS 브릿지만 있음. 주행 패키지는 처음부터 직접 작성
+- 이 저장소의 `astra_driver`는 미션 없는 판에서 코스 한 바퀴를 주행하는 ROS2 패키지
 - 자세한 안내: [안내서](docs/assignment/student-guide.md), [PDF](docs/assignment/student-handout.pdf)
 
 ## 환경
@@ -14,23 +14,38 @@
 ## 설치
 
 ```bash
-git clone https://github.com/ingyu0808/avsim-assignment.git
-cd avsim-assignment
-./scripts/get-sim.sh                  # 시뮬레이터 받기
+git clone https://github.com/ayaori-AIRO/Autonomous_Driving_Astra.git
+cd Autonomous_Driving_Astra
+version=$(cut -d' ' -f1 VERSION)
+./scripts/get-sim.sh "https://github.com/ingyu0808/avsim-assignment/releases/download/v${version}/avsim-sim-${version}.tar.gz"
 ./ros2_ws/setup_deps.sh               # apt 의존성 (sudo)
 source /opt/ros/humble/setup.bash
 cd ros2_ws && colcon build --symlink-install && cd ..
 ```
 
-- 주행 패키지: `ros2_ws/src` 아래에 직접 생성 (예: `ros2 pkg create --build-type ament_python my_driver`)
-- 업데이트: `git pull` → `./scripts/get-sim.sh` → `colcon build`
+## 미션 없는 코스 주행
 
-## 실행
+두 터미널에서 프로젝트 루트로 이동한 뒤 각각 환경을 불러옵니다.
 
 ```bash
-source /opt/ros/humble/setup.bash && source ros2_ws/install/setup.bash   # 두 터미널 모두
-./scripts/run-sim.sh                     # 터미널 1: 시뮬레이터 (ROS 브릿지 자동 실행)
-ros2 launch my_driver drive.launch.py    # 터미널 2: 직접 만든 주행 노드
+source /opt/ros/humble/setup.bash
+source ros2_ws/install/setup.bash
+```
+
+```bash
+# 터미널 1
+./scripts/run-sim.sh --no-scenario --result /tmp/astra-run.json
+
+# 터미널 2 (차량이 출발 위치에 있을 때)
+ros2 launch astra_driver drive.launch.py
+```
+
+`astra_driver`는 공개된 코스 그림의 파란 경로를 따라갑니다. 휠 이동량과 IMU 방향으로 위치를 추정하고 카메라의 중앙선·차로 경계와 정지선으로 보정합니다. 빨간불과 노란불에 정지하고, 마지막 정문 출구 차로에서 제동합니다. 이번 구현의 대상은 `--no-scenario`입니다.
+
+창 없이 완주와 위반을 확인하려면 시뮬레이터와 주행 노드를 끈 상태에서 다음 명령을 실행합니다.
+
+```bash
+./scripts/grade.sh --no-scenario --launch "ros2 launch astra_driver drive.launch.py display:=false"
 ```
 
 - 영상 처리 창: 주행할 때 시뮬레이터 창과 함께 띄울 것. 인식 결과뿐 아니라 영상 처리 과정도 보이게
@@ -80,6 +95,5 @@ ros2 launch my_driver drive.launch.py    # 터미널 2: 직접 만든 주행 노
 ## 스스로 점검
 
 - 결과 파일: `./scripts/run-sim.sh --result /tmp/run.json` → 주행 후 `/usr/bin/python3 scripts/scenario_average.py /tmp/run.json`
-- 여러 시드를 창 없이: `./scripts/grade.sh --launch "ros2 launch my_driver drive.launch.py" 11 22 33`
 - 결과는 `/tmp/avsim-grade-<날짜-시각>/`(시드별 JSON, 노드 로그, `summary.txt`)
 - 위반 기준: [안내서 6절](docs/assignment/student-guide.md#6-스스로-점검하기)
