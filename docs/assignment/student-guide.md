@@ -48,7 +48,7 @@ ros2 launch my_driver drive.launch.py
 ```
 
 처음 설치했다면 시뮬레이터 창이 뜬 뒤 `ros2 topic list`에 아래 3절의 토픽이 보이는지,
-`ros2 topic hz /camera/image_raw`가 20 Hz 안팎인지 확인하세요.
+`ros2 topic hz /camera/image_raw`가 20 Hz 안팎인지 확인하세요. 카메라는 정면·왼쪽·오른쪽·뒤 네 대이고 모두 depth 영상도 냅니다.
 
 시뮬레이터 창은 차를 뒤에서 따라가는 화면으로 시작합니다. `F2`는 자유 시점, `F3`은 캠퍼스를 위에서 본 화면, `F1`은 다시 따라가기이고,
 `H`로 조작 도움말을 숨기거나 보입니다. 이 화면은 여러분의 노드가 받는 카메라 영상과 상관없습니다.
@@ -92,18 +92,31 @@ ros2 launch my_driver drive.launch.py
 
 | 토픽 | 타입 | 주기 | 설명 |
 |---|---|---|---|
-| `/camera/image_raw` | `sensor_msgs/Image` (rgb8, 640×480) | 20 Hz | 전방 카메라 |
-| `/camera/camera_info` | `sensor_msgs/CameraInfo` | 20 Hz | fx = fy = 320, 수평 화각 90° |
+| `/camera/image_raw` | `sensor_msgs/Image` (rgb8, 640×480) | 20 Hz | 정면 카메라 |
+| `/camera/depth/image_raw` | `sensor_msgs/Image` (16UC1, 640×480) | 20 Hz | 정면 카메라 depth, mm (아래 설명) |
+| `/camera/camera_info` | `sensor_msgs/CameraInfo` | 20 Hz | fx = fy = 320, cx = 320, cy = 240, 수평 화각 90° |
+| `/camera/left/image_raw`, `/camera/right/image_raw`, `/camera/rear/image_raw` | `sensor_msgs/Image` (rgb8, 320×240) | 20 Hz | 왼쪽·오른쪽·뒤 카메라 |
+| `/camera/left/depth/image_raw`, `/camera/right/…`, `/camera/rear/…` | `sensor_msgs/Image` (16UC1, 320×240) | 20 Hz | 왼쪽·오른쪽·뒤 카메라 depth, mm |
+| `/camera/left/camera_info`, `/camera/right/…`, `/camera/rear/…` | `sensor_msgs/CameraInfo` | 20 Hz | fx = fy = 160, cx = 160, cy = 120, 수평 화각 90° |
 | `/odom` | `nav_msgs/Odometry` | 30 Hz | **휠 오도메트리.** 출발 위치가 원점 (아래 설명) |
 | `/imu/data` | `sensor_msgs/Imu` | 100 Hz | 자세, 각속도, 가속도 (아래 설명) |
 | `/ultrasonic/front`, `/rear`, `/left`, `/right` | `sensor_msgs/Range` | 20 Hz | 최대 4 m |
 
 - **차량:** 차체 길이 4.1 m, 폭 1.75 m, 축간 거리 2.5 m입니다. 차량 기준점(`base_link`)은 차체 가운데라, 앞 범퍼는 기준점에서 2.05 m 앞에 있습니다.
-- **카메라:** 기준점에서 앞으로 1.4 m, 위로 1.2 m에 있고 아래로 5° 숙여져 있습니다.
+- **카메라:** 네 대 모두 기준점에서 위로 1.2 m에 있고, 보는 방향으로 아래로 5° 숙여져 있습니다. 수평 화각이 모두 90°라 네 대를 합치면 차 둘레를 빈틈없이 봅니다.
+
+  | 카메라 | 위치 (기준점에서) | 보는 방향 | `frame_id` |
+  |---|---|---|---|
+  | 정면 | 앞 1.4 m | 앞 | `camera_link` |
+  | 왼쪽 | 왼쪽 0.95 m | 왼쪽 | `camera_left_link` |
+  | 오른쪽 | 오른쪽 0.95 m | 오른쪽 | `camera_right_link` |
+  | 뒤 | 뒤 1.9 m | 뒤 | `camera_rear_link` |
+
+  정면 영상 아래 가장자리에는 보닛이 조금 보입니다.
 - **초음파:** 앞뒤는 기준점에서 1.9 m, 좌우는 0.9 m 떨어져 있고 높이는 0.4 m입니다. 15° 부채꼴 안에서 가장 가까운 물체까지의 거리이고, 4 m 안에 아무것도 없으면 4.0을 냅니다.
 - **신호등의 위치와 색은 어떤 토픽으로도 주지 않습니다.** 카메라로 신호등을 찾고 색을 읽어야 합니다.
 
-**카메라 이미지는 RELIABLE QoS(depth 1)로 구독하세요.** 흔히 쓰는 `qos_profile_sensor_data`(best effort)로 받으면 한 장에
+**카메라 이미지는 RELIABLE QoS(depth 1)로 구독하세요.** 컬러·depth 모두 같습니다. 흔히 쓰는 `qos_profile_sensor_data`(best effort)로 받으면 한 장에
 약 900 KB인 이미지가 자주 빠져 20 Hz가 10~16 Hz로 떨어지고 0.5 s까지 끊깁니다. depth 1이면 처리가 느려도 밀린 옛 프레임
 없이 항상 최신 프레임을 받습니다.
 
@@ -112,6 +125,22 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 
 CAMERA_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
 self.create_subscription(Image, "/camera/image_raw", self.on_image, CAMERA_QOS)
+```
+
+카메라 네 대의 컬러와 depth를 모두 받으면 초당 약 54 MB입니다. 쓰는 토픽만 구독하세요.
+
+#### depth 이미지
+
+- **값:** 픽셀마다 카메라에서 물체까지의 거리를 mm 단위 정수(`16UC1`, 리틀 엔디언)로 줍니다. 점까지의 직선 거리가 아니라 **카메라가 보는 방향(광축)으로 잰 거리 Z**입니다.
+- **0은 값 없음:** 하늘처럼 아무것도 없거나 65.5 m보다 먼 곳입니다. 평균을 낼 때 0을 빼야 합니다.
+- **컬러와 같은 픽셀:** depth는 컬러 영상과 같은 카메라에서 나와 픽셀 (u, v)가 그대로 맞고, `camera_info`도 같이 씁니다. 같은 순간의 컬러, depth, `camera_info`는 `header.stamp`가 같습니다.
+- **3D 좌표:** 픽셀 (u, v)의 depth가 Z(m)이면 카메라 좌표(x 오른쪽, y 아래, z 앞)로 X = (u − cx)·Z / fx, Y = (v − cy)·Z / fy입니다.
+
+```python
+import numpy as np
+
+def depth_in_meters(msg):  # sensor_msgs/Image, 16UC1
+    return np.frombuffer(msg.data, np.uint16).reshape(msg.height, msg.width) / 1000.0  # 0 = 값 없음
 ```
 
 #### `/odom`: 휠 오도메트리

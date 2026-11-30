@@ -58,9 +58,12 @@ ros2 launch astra_driver drive.launch.py
 ## 토픽
 
 - 입력
-  - `/camera/image_raw`: `Image`, rgb8 640×480, 20 Hz, 전방 카메라
+  - 카메라 4대(정면·왼쪽·오른쪽·뒤), 모두 20 Hz, 수평 화각 90°(합치면 차 둘레 360°), 컬러와 depth
+    - 정면: `/camera/image_raw`(rgb8 640×480), `/camera/depth/image_raw`, `/camera/camera_info`(fx = fy = 320)
+    - 왼쪽·오른쪽·뒤: `/camera/left/…`, `/camera/right/…`, `/camera/rear/…` 아래에 같은 세 토픽(320×240, fx = fy = 160)
+    - depth: `Image` 16UC1, mm 단위, 광축 방향 거리, 0이면 값 없음. 컬러와 픽셀·타임스탬프가 같음
     - 구독 QoS는 RELIABLE, depth 1. `qos_profile_sensor_data`(best effort)는 큰 이미지가 빠져 10~16 Hz로 끊김
-  - `/camera/camera_info`: `CameraInfo`, fx = fy = 320, 수평 화각 90°
+    - 위치·`frame_id`: [안내서 3절](docs/assignment/student-guide.md#3-ros-인터페이스)
   - `/odom`: `Odometry`, 30 Hz, **휠 오도메트리**
     - 바퀴 회전 속도와 조향각만으로 적분 (정답 위치 아님, IMU 보정 없음)
     - `odom` → `base_link`, 출발·리셋 위치가 원점, 출발 방향이 +x
