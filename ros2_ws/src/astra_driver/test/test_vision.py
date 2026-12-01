@@ -45,3 +45,31 @@ def test_lane_target_uses_both_edges_and_rejects_a_fork():
         assert angle == pytest.approx(np.arctan2(5*centre, 25+centre**2), abs=.081)
     assert lane_steering([(x, x*.35, -1.65) for x in forward]) is None
     assert lane_steering([]) is None
+
+
+@pytest.mark.parametrize('centre', [-.2, .2])
+def test_divided_road_pairs_paint_and_steers_back_from_small_offset(centre):
+    import numpy as np
+    from astra_driver.overlay import LaneOverlay
+
+    row, column = np.indices((480, 640))
+    tilt = np.deg2rad(5.)
+    down = np.sin(tilt) + (row-240)/320 * np.cos(tilt)
+    lateral = (320-column)/320 * 1.2/np.maximum(.01, down)
+    offset = np.abs(lateral-centre)
+    frame = np.full((480, 640, 3), (177, 174, 171), np.uint8)
+    frame[offset < 1.5] = (80, 83, 90)
+    frame[np.abs(offset-1.54) < .08] = (225, 230, 226)  # bright kerb
+    paint = np.abs(offset-1.1) < .045
+    frame[paint] = 255
+    overlay = LaneOverlay()
+    lane, _, _, _, _, steer, width = measure(frame, overlay=overlay)
+    assert lane == pytest.approx(centre, abs=.025)
+    assert width == pytest.approx(2.2, abs=.04)
+    assert all(abs(y-centre) < .04 for _, y in overlay.candidates)
+    assert np.sign(centre)*steer > .015
+
+    # Losing one stripe must not promote the parallel kerb to a lane marking.
+    frame[paint & (lateral > centre)] = (80, 83, 90)
+    lane, _, _, _, _, steer, width = measure(frame)
+    assert (lane, steer, width) == (None, None, None)

@@ -3,6 +3,11 @@ import cv2
 import numpy as np
 
 
+def asphalt_mask(red, green, blue):
+    # Campus asphalt is cool grey; the gutter and sidewalk are warmer.
+    return (blue >= red + 4) & (blue >= green + 2) & (green < 215)
+
+
 def signal_color(hsv):
     height, width = hsv.shape[:2]
     dark = cv2.inRange(hsv, (0, 0, 0), (179, 255, 67))
@@ -26,7 +31,7 @@ def signal_color(hsv):
     return max(lamps)[1] if lamps else None
 
 
-def ground_markings(yellow, white, pitch, overlay=None):
+def ground_markings(yellow, white, pitch, overlay=None, asphalt=None):
     height, width = yellow.shape
     focal = width / 2  # horizontal FOV = 90 degrees
     tilt = np.deg2rad(5) + pitch
@@ -58,20 +63,27 @@ def ground_markings(yellow, white, pitch, overlay=None):
             continue
         pixels = np.flatnonzero(yellow[row])
         white_offsets = (width/2 - (left + right)/2) * metres_per_pixel
-        thin = white_offsets[(widths > .025) & (widths < .36)]
+        stripe = (widths > .025) & (widths < .36)
+        if asphalt is not None:
+            # A painted stripe has road on both sides. The bright kerb has
+            # sidewalk, grass or the gutter on at least one side.
+            gap = max(1, round(.06 / metres_per_pixel))
+            before, after = left - gap, right - 1 + gap
+            stripe &= (before >= 0) & (after < width)
+            stripe &= asphalt[row, before.clip(0, width-1)] & asphalt[row, after.clip(0, width-1)]
+        thin = white_offsets[stripe]
         if not len(pixels):
             # The divided entrance road has two white edges around our lane.
             left_edge = thin[(thin > 0) & (thin < 3.6)]
             right_edge = thin[(thin < 0) & (thin > -3.6)]
             if forward < 9 and len(left_edge) and len(right_edge):
-                if overlay is not None:
-                    overlay.candidates.extend((forward, (l+r)/2) for l in left_edge
-                                              for r in right_edge if 1.7 < l-r < 4.6)
-                width_m = min(left_edge) - max(right_edge)
-                if 1.7 < width_m < 4.6:
-                    paired.append((forward, min(left_edge), max(right_edge)))
+                inner_left, inner_right = min(left_edge), max(right_edge)
+                if 1.7 < inner_left - inner_right < 4.6:
+                    paired.append((forward, inner_left, inner_right))
+                    if overlay is not None:
+                        overlay.candidates.append((forward, (inner_left + inner_right)/2))
                     if forward < 6.5:
-                        offsets.append((min(left_edge) + max(right_edge)) / 2)
+                        offsets.append((inner_left + inner_right) / 2)
             continue
         paint = (width/2 - pixels) * metres_per_pixel
         # Discard broad yellow scenery and disjoint markings at junctions.
@@ -80,8 +92,8 @@ def ground_markings(yellow, white, pitch, overlay=None):
         centreline = np.median(paint)
         lane_widths = centreline - thin
         bounds = thin[(lane_widths > 2.1) & (lane_widths < 4.6)]
-        if overlay is not None:
-            overlay.candidates.extend((forward, (centreline+r)/2) for r in bounds)
+        if overlay is not None and len(bounds):
+            overlay.candidates.append((forward, (centreline + max(bounds))/2))
         offset = (centreline + max(bounds))/2 if len(bounds) else centreline - 1.65
         if len(bounds) and forward < 9:
             paired.append((forward, centreline, max(bounds)))
@@ -124,7 +136,7 @@ def lane_steering(paired):
     centre = (5 * slopes + intercepts).mean()
     nominal = np.arctan2(5 * centre, 25 + centre**2)
     # Compare the body corners on short circular arcs against the visible borders.
-    angles = np.clip(nominal + np.array([0., -.04, .04, -.08, .08]), -.6, .6)
+    angles = np.clip(nominal + np.linspace(-.08, .08, 17), -.6, .6)
     curvature = np.tan(angles[:, None]) / 2.5
     travel = np.arange(1., 8., .5)
     yaw = curvature * travel
@@ -141,7 +153,7 @@ def lane_steering(paired):
                                 cy - slopes[1]*cx - intercepts[1])
             clearance = np.minimum(clearance, np.where(visible, margin, np.inf).min(axis=1))
     # Prefer the centre target when equally clear; otherwise reduce encroachment.
-    score = np.minimum(clearance, .15) - .2 * np.abs(angles - nominal)
+    score = np.minimum(clearance, .10) - np.abs(angles - nominal)
     return float(angles[np.argmax(score)])
 
 
@@ -149,5 +161,7 @@ def measure(rgb, pitch=0., overlay=None):
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     yellow = cv2.inRange(hsv, (18, 75, 85), (39, 255, 255))
     white = cv2.inRange(hsv, (0, 0, 195), (179, 62, 255))
-    lane, line, steering, width = ground_markings(yellow, white, pitch, overlay)
+    red, green, blue = rgb.astype(np.int16).transpose(2, 0, 1)
+    asphalt = asphalt_mask(red, green, blue)
+    lane, line, steering, width = ground_markings(yellow, white, pitch, overlay, asphalt)
     return lane, line, signal_color(hsv), yellow, white, steering, width

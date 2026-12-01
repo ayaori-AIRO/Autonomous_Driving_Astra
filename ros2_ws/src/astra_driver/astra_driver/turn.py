@@ -5,6 +5,8 @@ from time import monotonic
 import cv2
 import numpy as np
 
+from .vision import asphalt_mask
+
 
 # Column increases forward; row increases to the vehicle's left.
 CELL = .16
@@ -91,7 +93,7 @@ class TurnView:
         bird = cv2.remap(rgb, u.astype('f'), v.astype('f'), cv2.INTER_LINEAR)
         r,g,b = bird.astype(np.int16).transpose(2,0,1)
         # Campus asphalt is cool grey; pavement and grass are warmer.
-        asphalt = (b >= r+4) & (b >= g+2) & (g < 215)
+        asphalt = asphalt_mask(r, g, b)
         paint = ((np.minimum(np.minimum(r,g),b) > 175) &
                  (np.maximum(np.maximum(r,g),b)-np.minimum(np.minimum(r,g),b) < 36))
         # Bridge narrow white zebra/stop stripes only between observed asphalt.
