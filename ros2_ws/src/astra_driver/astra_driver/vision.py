@@ -89,7 +89,14 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None):
         # Discard broad yellow scenery and disjoint markings at junctions.
         if np.ptp(paint) > .95 or abs(np.median(paint)) > 14:
             continue
-        centreline = np.median(paint)
+        # Our lane lies to the right of the yellow markings. Pick the
+        # rightmost stripe, using its centre rather than its painted edge.
+        stripes = np.split(pixels, np.flatnonzero(np.diff(pixels) > 1) + 1)
+        valid = [run for run in stripes if .025 < len(run)*metres_per_pixel < .36]
+        if not valid:
+            continue
+        inner = valid[-1]
+        centreline = (width/2 - (inner[0] + inner[-1])/2) * metres_per_pixel
         lane_widths = centreline - thin
         bounds = thin[(lane_widths > 2.1) & (lane_widths < 4.6)]
         if overlay is not None and len(bounds):

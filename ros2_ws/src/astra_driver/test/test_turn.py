@@ -61,6 +61,7 @@ def test_exit_target_is_on_right_of_visible_yellow_in_both_turns():
         along = X*np.cos(bearing) + Y*np.sin(bearing)
         across = -X*np.sin(bearing) + Y*np.cos(bearing)
         view.yellow[:] = (abs(across-2.) < .18) & (along > 3) & (along < 10)
+        view.yellow[(abs(across-2.65) < .13) & (along > 2) & (along < 12)] = 1
         _, offset = view.exit_centre(bearing)
         assert abs(offset - (2. - view.half_width)) < .1
 

@@ -192,7 +192,7 @@ class TurnView:
         contours, _ = cv2.findContours(self.yellow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         tangent = np.array([np.cos(bearing), np.sin(bearing)])
         normal = np.array([-tangent[1], tangent[0]])
-        best = None
+        lines = []
         for contour in contours:
             pts = (contour[:,0].astype(float) - ORIGIN) * CELL
             if len(pts) < 12:
@@ -208,9 +208,23 @@ class TurnView:
             slope, intercept = np.polyfit(along, across, 1)
             if abs(slope) > .33:
                 continue
-            if best is None or length > best[0]:
-                best = (length, normal - slope*tangent, intercept - self.half_width)
-        return None if best is None else best[1:]
+            lines.append((length, slope, intercept, along.min(), along.max()))
+        if not lines:
+            return None
+        anchor = max(lines, key=lambda line: line[0])
+        _, slope, intercept, start, end = anchor
+        # Compare parallel stripes over the stretch where both are visible.
+        # Across increases to the left of the exit, so the inner stripe is lower.
+        for _, other_slope, other_intercept, lo, hi in lines:
+            overlap = np.array([max(start, lo), min(end, hi)])
+            if overlap[1] - overlap[0] < 2.:
+                continue
+            separation = (anchor[1] - other_slope)*overlap + anchor[2] - other_intercept
+            if np.all((separation > 0.) & (separation < .8)):
+                midpoint = overlap.mean()
+                if other_slope*midpoint + other_intercept < slope*midpoint + intercept:
+                    slope, intercept = other_slope, other_intercept
+        return normal - slope*tangent, intercept - self.half_width
 
     def choose(self, remaining, lane_angle, overlay=None):
         """Score short trajectories using camera clearance and the requested exit bearing."""
