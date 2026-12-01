@@ -11,7 +11,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, Imu
 
 from .controller import CourseController
-from .vision import measure
+from .vision import LaneGap, measure
 from .overlay import LaneOverlay
 
 
@@ -43,10 +43,11 @@ class Driver(Node):
         rgb = np.frombuffer(m.data, np.uint8).reshape(m.height, m.step)[:,:m.width*3]
         rgb = rgb.reshape(m.height, m.width, 3)
         overlay = LaneOverlay() if self.display else None
-        lane, line, light, yellow, white, angle, width = measure(rgb, self.course.pitch, overlay)
+        gap = LaneGap()
+        lane, line, light, yellow, white, angle, width = measure(rgb, self.course.pitch, overlay, gap)
         self.course.visual_angle = angle
         self.course.lane, self.course.line, self.course.light = lane, line, light
-        self.course.observe_turn(rgb, width, overlay)
+        self.course.observe_turn(rgb, width, overlay, gap)
         self.last_image = monotonic()
         if self.display:
             self.pending_display = (overlay, rgb, self.course.pitch, yellow, white)

@@ -92,3 +92,63 @@ def test_double_yellow_uses_inner_stripe(white_visible):
     assert lane == pytest.approx(0. if white_visible else -.15, abs=.025)
     if white_visible:
         assert width == pytest.approx(3., abs=.04)
+
+
+@pytest.mark.parametrize('left_colour', [(255, 255, 255), (255, 210, 0)])
+@pytest.mark.parametrize('shift', [-.5, .5])
+def test_gap_connects_to_offset_lane_and_releases_on_reacquisition(left_colour, shift):
+    import numpy as np
+    from astra_driver.controller import CourseController
+    from astra_driver.overlay import LaneOverlay
+    from astra_driver.vision import LaneGap
+
+    row, col = np.indices((480, 640))
+    tilt = np.deg2rad(5)
+    ray = (row-240)/320
+    depth = 1.2/np.maximum(.01, np.sin(tilt)+ray*np.cos(tilt))
+    x = 1.4 + depth*(np.cos(tilt)-ray*np.sin(tilt))
+    y = (320-col)/320*depth
+    centre = shift*np.clip((x-3.)/4., 0., 1.)
+    left = abs(y-centre-1.55) < .065
+    right = abs(y-centre+1.55) < .065
+    image = np.full((480, 640, 3), (178, 175, 172), np.uint8)
+    image[abs(y-centre) < 2.] = (80, 83, 90)
+    image[right] = 255
+    image[left & ((x < 4.) | (x >= 7.))] = left_colour
+
+    c = CourseController()
+    c.heading, c.progress = 0., 115.
+    def observe(frame, overlay=None):
+        gap = LaneGap()
+        c.lane, _, _, _, _, c.visual_angle, width = measure(frame, gap=gap)
+        c.observe_turn(frame, width, overlay, gap)
+        return c.drive(overlay)
+
+    overlay = LaneOverlay()
+    speed, steer = observe(image, overlay)
+    assert c.gap_active and 0 < speed <= 2.6
+    path = overlay.entry_path
+    assert path is not None and path[-1, 0] > 7.5
+    assert abs(path[-1, 1]-shift) < .4
+    assert abs(steer) <= .36
+    assert observe(image) == pytest.approx((speed, steer))
+
+    blocked = image.copy()
+    blocked[(x > 4.5) & (x < 5.5) & (abs(y-centre) < 1.2)] = (178, 175, 172)
+    assert observe(blocked) == (0., 0.)
+    assert c.gap_active
+
+    image[left] = left_colour
+    assert observe(image)[0] > 0
+    assert not c.gap_active
+
+
+def test_gap_requires_the_same_right_boundary_on_approach_and_exit():
+    import numpy as np
+    from astra_driver.vision import LaneGap
+
+    gap = LaneGap()
+    for x in np.arange(11., 3., -.25):
+        # A new pair across a lateral jump belongs to another road.
+        gap.rows.append((x, 2.8 if x >= 7. else np.nan, -.4 if x >= 7. else -1.55))
+    assert gap.target() is None

@@ -24,6 +24,8 @@ class CourseController:
         self.crossed_until = self.straight_until = -1.
         self.approach_heading = None
         self.divided_angle = None
+        self.gap_active = False
+        self.gap_angle = None
 
     def orientation(self, q):
         self.heading = atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
@@ -43,7 +45,7 @@ class CourseController:
         self.speed = speed
         self.previous = current
 
-    def observe_turn(self, rgb, width=None, overlay=None):
+    def observe_turn(self, rgb, width=None, overlay=None, gap=None):
         if self.heading is None:
             return
         if not self.turn_active and self.turn_index < len(course.TURNS):
@@ -58,11 +60,17 @@ class CourseController:
                 self.turn_sign = 1 if direction == 'left' else -1
 
         self.turn_view.update(rgb, self.pitch, self.local_position, self.heading)
+        self.gap_active = False
         if self.at_divided_crossing():
             approach = self.visual_angle
             if self.progress < course.SIGNAL_METRES[1] + 8 and approach is None:
                 approach = wrap(self.approach_heading-self.heading) if self.approach_heading is not None else 0.
             self.divided_angle = self.turn_view.divided_lane_angle(overlay, approach)
+        elif not self.turn_active and gap is not None:
+            target = gap.target()
+            if target is not None:
+                self.gap_active = True
+                self.gap_angle = self.turn_view.gap_angle(gap, target, overlay)
         if width is not None and self.visual_angle is not None:
             self.turn_view.half_width = .85*self.turn_view.half_width + .15*width/2
         if not self.turn_active:
@@ -128,6 +136,8 @@ class CourseController:
             angle, speed = self.divided_angle, 2.6
             if overlay is not None:
                 overlay.selected = overlay.divided_centres
+        elif self.gap_active:
+            angle, speed = self.gap_angle, 2.6
         elif self.progress <= self.straight_until and self.approach_heading is not None:
             normal = np.array([-sin(self.approach_heading), cos(self.approach_heading)])
             lateral = (self.local_position - self.approach_position) @ normal

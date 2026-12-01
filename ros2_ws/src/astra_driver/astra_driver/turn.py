@@ -156,9 +156,25 @@ class TurnView:
             return self.entry_angle(np.tan(approach_angle), 0., fresh, overlay)
         return None
 
-    def entry_angle(self, slope, intercept, fresh, overlay=None, exit_start=None):
+    def gap_angle(self, gap, target, overlay):
+        now = monotonic()
+        if now - self.seen_at > .5:
+            return None
+        # Mark the exterior of each detected stripe so even a path wholly
+        # outside the lane fails the same clearance check as a kerb strike.
+        outside = np.zeros_like(self.grid, dtype=bool)
+        for forward, left, right in gap.rows:
+            col = ORIGIN[0] + round(forward/CELL)
+            outside[:, col] |= (Y[:, col] <= right + .08) | (Y[:, col] >= left - .08)
+        slope, offset, start = target
+        return self.entry_angle(slope, offset, self.last_seen > now-self.epoch-.5,
+                                overlay, exit_start=start, lane_exterior=outside)
+
+    def entry_angle(self, slope, intercept, fresh, overlay=None, exit_start=None, lane_exterior=None):
         # The target ranks paths only after the near-field footprint check.
         obstacle = fresh & ((self.grid == -1) | (self.grid == 2))
+        if lane_exterior is not None:
+            obstacle |= lane_exterior
         clearance = cv2.distanceTransform((~obstacle).astype('B'), cv2.DIST_L2, 5) * CELL
         margins = np.full(ENTRY_X.shape, 3., dtype=np.float32)
         for indices, blind in ENTRY_FOOTPRINT:
@@ -173,6 +189,11 @@ class TurnView:
             at_exit = ENTRY_CENTRE_X >= exit_start
             feasible &= np.all(~at_exit | (error <= 1.), axis=1)
             feasible &= error[:, -1] <= 1.
+        if lane_exterior is not None:
+            # Only follow a path checked all the way into the observed lane.
+            last = np.maximum(horizon - 1, 0)
+            reached = ENTRY_CENTRE_X[np.arange(len(last)), last]
+            feasible &= reached >= exit_start + .5
         if not feasible.any():
             return None
         margin = margins[:, :20].min(axis=1)

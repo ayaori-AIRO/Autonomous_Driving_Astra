@@ -31,7 +31,46 @@ def signal_color(hsv):
     return max(lamps)[1] if lamps else None
 
 
-def ground_markings(yellow, white, pitch, overlay=None, asphalt=None):
+class LaneGap:
+    """Lane boundaries observed on successive image rows, in vehicle metres."""
+    def __init__(self):
+        self.rows = []
+
+    def target(self):
+        if len(self.rows) < 6:
+            return None
+        rows = np.asarray(self.rows[::-1])  # increasing forward distance
+        missing = np.isnan(rows[:, 1])
+        breaks = np.flatnonzero(np.diff(np.r_[False, missing, False]))
+        for start, end in breaks.reshape(-1, 2):
+            gap = rows[start:end]
+            if gap[0, 0] > 7. or np.ptp(gap[:, 0]) < .6:
+                continue
+            # Require the right stripe to continue through the gap into a
+            # locally consistent pair. Do not join a distant unrelated branch.
+            ahead = rows[end:]
+            if not len(ahead):
+                continue
+            interrupted = np.isnan(ahead[:, 1]) | (np.diff(ahead[:, 0], prepend=ahead[0, 0]) > 1.)
+            end_pair = np.flatnonzero(interrupted)
+            if len(end_pair):
+                ahead = ahead[:end_pair[0]]
+            ahead = ahead[ahead[:, 0] <= ahead[0, 0] + 4.]
+            if len(ahead) < 4 or np.ptp(ahead[:, 0]) < 1. or ahead[0, 0] > 10.5:
+                continue
+            right = np.vstack((gap, ahead))[:, [0, 2]]
+            if np.max(np.diff(right[:, 0])) > 1. or np.any(
+                    abs(np.diff(right[:, 1])) > .15 + .5*np.diff(right[:, 0])):
+                continue
+            slopes, offsets = np.polyfit(ahead[:, 0], ahead[:, 1:], 1)
+            residual = ahead[:, 1:] - (ahead[:, :1]*slopes + offsets)
+            if (abs(slopes).max() <= .5 and np.ptp(slopes) <= .2
+                    and abs(residual).max() <= .2):
+                return slopes.mean(), offsets.mean(), ahead[0, 0]
+        return None
+
+
+def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
     height, width = yellow.shape
     focal = width / 2  # horizontal FOV = 90 degrees
     tilt = np.deg2rad(5) + pitch
@@ -67,8 +106,8 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None):
         if asphalt is not None:
             # A painted stripe has road on both sides. The bright kerb has
             # sidewalk, grass or the gutter on at least one side.
-            gap = max(1, round(.06 / metres_per_pixel))
-            before, after = left - gap, right - 1 + gap
+            spacing = max(1, round(.06 / metres_per_pixel))
+            before, after = left - spacing, right - 1 + spacing
             stripe &= (before >= 0) & (after < width)
             stripe &= asphalt[row, before.clip(0, width-1)] & asphalt[row, after.clip(0, width-1)]
         thin = white_offsets[stripe]
@@ -76,6 +115,12 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None):
             # The divided entrance road has two white edges around our lane.
             left_edge = thin[(thin > 0) & (thin < 3.6)]
             right_edge = thin[(thin < 0) & (thin > -3.6)]
+            if gap is not None and forward <= 15 and len(right_edge):
+                right_mark = max(right_edge)
+                if not len(left_edge):
+                    gap.rows.append((forward, np.nan, right_mark))
+                elif 1.7 < min(left_edge) - right_mark < 4.6:
+                    gap.rows.append((forward, min(left_edge), right_mark))
             if forward < 9 and len(left_edge) and len(right_edge):
                 inner_left, inner_right = min(left_edge), max(right_edge)
                 if 1.7 < inner_left - inner_right < 4.6:
@@ -99,6 +144,8 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None):
         centreline = (width/2 - (inner[0] + inner[-1])/2) * metres_per_pixel
         lane_widths = centreline - thin
         bounds = thin[(lane_widths > 2.1) & (lane_widths < 4.6)]
+        if gap is not None and forward <= 15 and len(bounds):
+            gap.rows.append((forward, centreline, max(bounds)))
         if overlay is not None and len(bounds):
             overlay.candidates.append((forward, (centreline + max(bounds))/2))
         offset = (centreline + max(bounds))/2 if len(bounds) else centreline - 1.65
@@ -164,11 +211,11 @@ def lane_steering(paired):
     return float(angles[np.argmax(score)])
 
 
-def measure(rgb, pitch=0., overlay=None):
+def measure(rgb, pitch=0., overlay=None, gap=None):
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     yellow = cv2.inRange(hsv, (18, 75, 85), (39, 255, 255))
     white = cv2.inRange(hsv, (0, 0, 195), (179, 62, 255))
     red, green, blue = rgb.astype(np.int16).transpose(2, 0, 1)
     asphalt = asphalt_mask(red, green, blue)
-    lane, line, steering, width = ground_markings(yellow, white, pitch, overlay, asphalt)
+    lane, line, steering, width = ground_markings(yellow, white, pitch, overlay, asphalt, gap)
     return lane, line, signal_color(hsv), yellow, white, steering, width

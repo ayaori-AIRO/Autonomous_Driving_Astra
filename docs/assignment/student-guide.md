@@ -37,14 +37,26 @@ cd ros2_ws && colcon build --symlink-install && cd ..
 
 ## 2. 실행
 
-터미널 두 개를 씁니다. 두 터미널 모두 먼저 `source /opt/ros/humble/setup.bash && source ros2_ws/install/setup.bash`를 실행합니다.
+빌드를 마친 뒤 터미널 두 개를 엽니다. 각 터미널에서 아래 명령을 순서대로 실행합니다.
+
+**터미널 1에서 시뮬레이터 실행**
 
 ```bash
-# 터미널 1: 시뮬레이터 (ROS 브릿지는 자동으로 뜹니다)
+cd ~/avsim-assignment-astra
+source /opt/ros/humble/setup.bash
+source ros2_ws/install/setup.bash
 ./scripts/run-sim.sh
+```
 
-# 터미널 2: 여러분의 주행 노드
-ros2 launch my_driver drive.launch.py
+미션 없는 코스를 주행하려면 마지막 줄을 `./scripts/run-sim.sh --no-scenario`로 바꿉니다. ROS 브릿지는 자동으로 시작됩니다.
+
+**터미널 2에서 Astra 자율주행 실행**
+
+```bash
+cd ~/avsim-assignment-astra
+source /opt/ros/humble/setup.bash
+source ros2_ws/install/setup.bash
+ros2 launch astra_driver drive.launch.py
 ```
 
 처음 설치했다면 시뮬레이터 창이 뜬 뒤 `ros2 topic list`에 아래 3절의 토픽이 보이는지,
