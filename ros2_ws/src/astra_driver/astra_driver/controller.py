@@ -1,105 +1,152 @@
-"""Track the published ERICA course in east/north coordinates."""
-from math import asin, atan, atan2, cos, pi, sin
+"""Select the next maneuver by odometer distance and steer from the camera."""
+from math import asin, atan2, cos, pi, sin
 
 import numpy as np
 
-from .course import PATH, SAMPLES, SIGNALS, project, target
+from . import course
+from .turn import TurnView, wrap
 
 
 class CourseController:
     def __init__(self):
         self.reset()
-        self.previous = None
-        self.heading = None
-        self.pitch = 0.
-        self.speed = 0.
 
     def reset(self):
-        self.position = PATH[0].copy()
         self.progress = 0.
-        self.signal = 0
-        self.wait = False
-        self.crossing = False
-        self.done = False
+        self.previous = self.heading = None
+        self.speed = self.pitch = 0.
+        self.local_position = np.zeros(2)
+        self.turn_view = TurnView()
+        self.turn_index = self.exit_frames = self.entry_frames = 0
+        self.turn_active = self.wait = self.done = False
+        self.turn_angle = self.visual_angle = None
         self.lane = self.line = self.light = None
+        self.crossed_until = self.straight_until = -1.
+        self.approach_heading = None
+        self.divided_angle = None
 
     def orientation(self, q):
-        # The IMU reports yaw from north. The route uses yaw from east.
-        self.heading = pi / 2 + atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
-        self.pitch = asin(np.clip(2 * (q.w*q.y - q.z*q.x), -1., 1.))
+        self.heading = atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
+        self.pitch = asin(np.clip(2*(q.w*q.y - q.z*q.x), -1., 1.))
 
     def wheel_motion(self, x, y, speed):
         current = np.array([x, y])
-        self.speed = speed
-        if self.previous is not None and self.heading is not None:
+        if self.previous is not None:
             step = np.linalg.norm(current - self.previous)
             if step > 2 and np.linalg.norm(current) < 1:
                 self.reset()
             elif step < 3:
-                direction = np.array([cos(self.heading), sin(self.heading)])
-                self.position += direction * np.copysign(step, speed) * cos(self.pitch)
-                self.progress = SAMPLES[project(self.position, self.progress)]
+                self.progress += step
+                if self.heading is not None:
+                    forward = np.array([cos(self.heading), sin(self.heading)])
+                    self.local_position += forward * np.copysign(step, speed) * cos(self.pitch)
+        self.speed = speed
         self.previous = current
 
-    def correct_lane_position(self, yaw, heading_error):
-        # A lane measurement ~4.5 m ahead includes the vehicle's heading error.
-        if self.lane is None or abs(heading_error) >= .20:
+    def observe_turn(self, rgb, width=None, overlay=None):
+        if self.heading is None:
             return
-        normal = np.array([-sin(yaw), cos(yaw)])
-        cross = np.dot(self.position - target(self.progress), normal)
-        residual = 4.5 * sin(heading_error) - self.lane - cross
-        self.position += .12 * np.clip(residual, -2., 2.) * normal
+        if not self.turn_active and self.turn_index < len(course.TURNS):
+            distance, direction = course.TURNS[self.turn_index]
+            at_entry = self.progress >= distance - 2. and self.visual_angle is None
+            self.entry_frames = self.entry_frames + 1 if at_entry else 0
+            if self.entry_frames >= 3 or self.progress >= distance + 6.:
+                self.entry_frames = 0
+                self.turn_active = True
+                self.exit_frames = 0
+                self.entry_heading = self.heading
+                self.turn_sign = 1 if direction == 'left' else -1
 
-    def signal_speed(self, speed, yaw, heading_error):
-        if self.signal >= len(SIGNALS):
+        self.turn_view.update(rgb, self.pitch, self.local_position, self.heading)
+        if self.at_divided_crossing():
+            approach = self.visual_angle
+            if self.progress < course.SIGNAL_METRES[1] + 8 and approach is None:
+                approach = wrap(self.approach_heading-self.heading) if self.approach_heading is not None else 0.
+            self.divided_angle = self.turn_view.divided_lane_angle(overlay, approach)
+        if width is not None and self.visual_angle is not None:
+            self.turn_view.half_width = .85*self.turn_view.half_width + .15*width/2
+        if not self.turn_active:
+            if (self.progress > self.straight_until and self.line is not None
+                    and self.line < 12 and self.light is not None):
+                # Hold the approach lane across a straight junction until
+                # the far carriageway is visible beyond the median nose.
+                self.approach_heading = self.heading
+                self.approach_position = self.local_position.copy()
+                self.straight_until = self.progress + self.line + 19.
+            return
+
+        rotated = wrap(self.heading - self.entry_heading)
+        remaining = wrap(self.turn_sign*pi/2 - rotated)
+        lane_found = (self.turn_sign*rotated > .65 and self.visual_angle is not None
+                      and self.lane is not None)
+        if lane_found:
+            remaining = float(np.clip(remaining, -.35, .35))
+        self.turn_angle = self.turn_view.choose(remaining, self.visual_angle if lane_found else None, overlay)
+        aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
+        self.exit_frames = self.exit_frames + 1 if aligned else 0
+        if self.exit_frames >= 4:
+            self.turn_active = False
+            self.turn_index += 1
+
+    def at_divided_crossing(self):
+        return course.SIGNAL_METRES[1] - 4 <= self.progress <= course.SIGNAL_METRES[1] + 30
+
+    def signal_speed(self, speed):
+        if self.progress < self.crossed_until:
             return speed
-        gap = SIGNALS[self.signal] - self.progress
-        if gap < -3:
-            self.signal += 1
+        # Distance gates exclude distant or cross-traffic lamps. Near a
+        # known signal the camera colour remains useful even if paint is lost.
+        gap = next((m - self.progress for m in course.SIGNAL_METRES
+                    if -3. <= m - self.progress < 32.), None)
+        if gap is None:
             self.wait = False
-            self.crossing = False
             return speed
-        if gap >= 32 or self.crossing:
-            return speed
+        distance = gap
+        if self.line is not None and abs(self.line - gap) < 12:
+            distance = self.line
         if self.light == 'green':
             self.wait = False
+            if gap < 5. and distance <= 5.:
+                self.crossed_until = self.progress + 12.
         elif self.light in ('red', 'yellow'):
             self.wait = True
-
-        distance = gap
-        if self.line is not None and abs(self.line - gap) < 13:
-            distance = self.line
-            if abs(heading_error) < .15:
-                self.position += .18 * (gap - distance) * np.array([cos(yaw), sin(yaw)])
-        # Once a green bar passes under the front bumper, the overhead lamp
-        # vanishes; cross-traffic lamps must not stop us inside the junction.
-        if self.light == 'green' and distance <= 4.2:
-            self.crossing = True
         if self.wait:
-            if distance <= 3.4 + .07 * self.speed**2:
+            if distance <= 7. + .1*self.speed**2:
                 return 0.
-            speed = min(speed, max(1.4, (distance - 3) * .65))
+            return min(speed, 4., max(1.2, (distance - 7.)*.55))
         return speed
 
-    def drive(self):
-        s = self.progress
-        remaining = SAMPLES[-1] - s
-        if self.done or remaining <= 1.5:
+    def drive(self, overlay=None):
+        remaining = course.FINISH_M - self.progress
+        if self.done or remaining <= .5:
             self.done = True
             return 0., 0.
-        tangent = target(s + 2) - target(max(0, s - 2))
-        yaw = atan2(tangent[1], tangent[0])
-        heading_error = (yaw - self.heading + pi) % (2*pi) - pi
-        self.correct_lane_position(yaw, heading_error)
-
-        # Pure pursuit with a 6 m lookahead and the documented 2.5 m wheelbase.
-        aim = target(s + 6) - self.position
-        left = -sin(self.heading) * aim[0] + cos(self.heading) * aim[1]
-        steering = np.clip(atan(5 * left / max(4., np.dot(aim, aim))), -.60, .60)
-        turn = target(s + 16) - target(s + 6)
-        angle = atan2(turn[1], turn[0]) - yaw
-        bend = abs(atan2(sin(angle), cos(angle)))
-        speed = min(7., 3.2 + 3.8 * max(0., 1 - 2*bend), 7. / (1 + 3*abs(steering)))
-        if remaining < 12:
-            speed = min(speed, max(1., remaining * .35))
-        return float(self.signal_speed(speed, yaw, heading_error)), float(steering)
+        if self.turn_active:
+            angle = self.turn_angle
+            speed = 2.4
+        elif self.at_divided_crossing():
+            angle, speed = self.divided_angle, 2.6
+            if overlay is not None:
+                overlay.selected = overlay.divided_centres
+        elif self.progress <= self.straight_until and self.approach_heading is not None:
+            normal = np.array([-sin(self.approach_heading), cos(self.approach_heading)])
+            lateral = (self.local_position - self.approach_position) @ normal
+            error = wrap(self.approach_heading - self.heading)
+            angle = float(np.clip(.85*error - .16*lateral, -.25, .25))
+            speed = 3.
+        else:
+            angle = self.visual_angle
+            if overlay is not None and angle is not None:
+                overlay.selected = overlay.lane_centres
+            if angle is None and self.lane is not None:
+                if overlay is not None:
+                    overlay.selected = [(4.5, self.lane)]
+                angle = float(np.clip(atan2(5*self.lane, 4.5**2+self.lane**2), -.58, .58))
+            if angle is None:
+                angle = self.turn_view.choose(0., None, overlay)
+                speed = 2.
+            else:
+                speed = 6./(1 + 3*abs(angle))
+        if angle is None:
+            return 0., 0.
+        return float(self.signal_speed(min(speed, max(.6, .4*remaining)))), float(angle)

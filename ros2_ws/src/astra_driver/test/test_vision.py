@@ -32,3 +32,16 @@ def test_sunlit_asphalt_and_distant_lane_boundary():
     lane, bar, *_ = measure(image)
     assert bar is None
     assert lane == pytest.approx(6 - 1.65, abs=.25)
+
+
+def test_lane_target_uses_both_edges_and_rejects_a_fork():
+    import numpy as np
+    from astra_driver.vision import lane_steering
+
+    forward = np.linspace(3.2, 8., 20)
+    for centre in (-.6, 0., .6):
+        edges = [(x, centre + 1.65, centre - 1.65) for x in forward]
+        angle = lane_steering(edges)
+        assert angle == pytest.approx(np.arctan2(5*centre, 25+centre**2), abs=.081)
+    assert lane_steering([(x, x*.35, -1.65) for x in forward]) is None
+    assert lane_steering([]) is None

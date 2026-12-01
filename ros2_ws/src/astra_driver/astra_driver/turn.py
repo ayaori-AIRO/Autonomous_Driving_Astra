@@ -1,0 +1,277 @@
+"""Local, camera-built road grid for intersection turns. Coordinates in metres."""
+import math
+from time import monotonic
+
+import cv2
+import numpy as np
+
+
+# Column increases forward; row increases to the vehicle's left.
+CELL = .16
+ORIGIN = np.array([40, 100])
+ROWS, COLS = 200, 160
+Y, X = np.indices((ROWS, COLS), dtype=np.float32)
+X = (X - ORIGIN[0]) * CELL
+Y = (Y - ORIGIN[1]) * CELL
+
+
+def wrap(a):
+    return (a + np.pi) % (2*np.pi) - np.pi
+
+
+def _entry_paths():
+    # Steer into the opening, then countersteer to line up with the exit.
+    first, second, third, switch = np.meshgrid(
+        np.linspace(-.36, .36, 13), np.linspace(-.48, .48, 9),
+        np.linspace(-.48, .48, 7), [2., 4.5, 7.])
+    travel = np.arange(.25, 13.01, .25)
+    angles = np.where(travel <= switch.reshape(-1, 1), first.reshape(-1, 1),
+                      np.where(travel <= switch.reshape(-1, 1) + 3., second.reshape(-1, 1),
+                               np.where(travel <= switch.reshape(-1, 1) + 6., third.reshape(-1, 1), 0.)))
+    delta = .25*np.tan(angles)/2.5
+    yaw = np.cumsum(delta, axis=1)
+    x = -1.25 + np.cumsum(.25*np.cos(yaw-delta/2), axis=1)
+    y = np.cumsum(.25*np.sin(yaw-delta/2), axis=1)
+    return first.ravel(), second.ravel(), x, y, yaw
+
+
+ENTRY_FIRST, ENTRY_SECOND, ENTRY_X, ENTRY_Y, ENTRY_YAW = _entry_paths()
+ENTRY_COS, ENTRY_SIN = np.cos(ENTRY_YAW), np.sin(ENTRY_YAW)
+ENTRY_CENTRE_X = ENTRY_X + 1.25*ENTRY_COS
+ENTRY_CENTRE_Y = ENTRY_Y + 1.25*ENTRY_SIN
+
+
+def _footprint_samples():
+    for length in (-.8, .2, 1.25, 2.3, 3.3):
+        for side in (-.875, 0., .875):
+            x = ENTRY_X + length*ENTRY_COS - side*ENTRY_SIN
+            y = ENTRY_Y + length*ENTRY_SIN + side*ENTRY_COS
+            col = np.rint(x/CELL + ORIGIN[0]).astype(np.int32)
+            row = np.rint(y/CELL + ORIGIN[1]).astype(np.int32)
+            yield row*COLS + col, x < 3.8
+
+
+ENTRY_FOOTPRINT = tuple(_footprint_samples())
+
+
+class TurnView:
+    def __init__(self):
+        self.grid = np.zeros((ROWS, COLS), np.int8)  # 0 unseen, ±1 road/kerb, ±2 kerb paint/interior paint
+        self.last_seen = np.full((ROWS, COLS), -10., np.float32)
+        self.epoch = monotonic()
+        self.pose = None
+        self.seen_at = -math.inf
+        self.seen_position = np.zeros(2)
+        self.last_angle = 0.
+        self.yellow = np.zeros((ROWS, COLS), np.uint8)
+        self.half_width = 1.65
+
+    def update(self, rgb, pitch, position, heading):
+        pose = np.r_[position, heading]
+        if self.pose is not None:
+            dx, dy = pose[:2] - self.pose[:2]
+            # Transform the previous view into the current car frame.
+            c, s = math.cos(heading), math.sin(heading)
+            translation = np.array([c*dx + s*dy, -s*dx + c*dy])
+            affine = cv2.getRotationMatrix2D(tuple(map(float, ORIGIN)),
+                                             np.degrees(heading-self.pose[2]), 1.)
+            affine[:, 2] -= translation / CELL
+            self.grid = cv2.warpAffine(self.grid, affine, (COLS, ROWS), flags=cv2.INTER_NEAREST)
+            self.last_seen = cv2.warpAffine(self.last_seen, affine, (COLS, ROWS), flags=cv2.INTER_NEAREST,
+                                      borderValue=-10.)
+        self.pose = pose
+        self.yellow.fill(0)
+        h, w = rgb.shape[:2]
+        tilt = pitch + np.deg2rad(5)
+        c, s = math.cos(tilt), math.sin(tilt)
+        depth = np.maximum(.1, (X-1.4)*c + 1.2*s)
+        u = w/2 - w/2 * Y/depth
+        v = h/2 + w/2 * (1.2*c - (X-1.4)*s)/depth
+        visible = (X > 2) & (u >= 1) & (u < w-1) & (v > h*.43) & (v < h*.95)
+        bird = cv2.remap(rgb, u.astype('f'), v.astype('f'), cv2.INTER_LINEAR)
+        r,g,b = bird.astype(np.int16).transpose(2,0,1)
+        # Campus asphalt is cool grey; pavement and grass are warmer.
+        asphalt = (b >= r+4) & (b >= g+2) & (g < 215)
+        paint = ((np.minimum(np.minimum(r,g),b) > 175) &
+                 (np.maximum(np.maximum(r,g),b)-np.minimum(np.minimum(r,g),b) < 36))
+        # Bridge narrow white zebra/stop stripes only between observed asphalt.
+        joined = cv2.morphologyEx(asphalt.astype('B'), cv2.MORPH_CLOSE,
+                                  np.ones((7,7), np.uint8)).astype(bool)
+        road = asphalt | (paint & joined)
+        near = visible & (X < 10) & (abs(Y) < 6)
+        # Inside a wide junction the near field can consist entirely of
+        # asphalt. The far lip or a side kerb still anchors the observation.
+        if road[near].sum() < 25 or np.count_nonzero(visible & ~road) < 15:
+            return
+        self.seen_at = monotonic()
+        self.seen_position = np.array(position)
+        self.yellow[:] = visible & (r > 100) & (g > 90) & (b*1.5 < np.minimum(r,g))
+        # Interior white paint on a crosswalk is traversable. Retain the
+        # painted boundary next to pavement as part of the kerb obstacle.
+        pavement = cv2.morphologyEx((visible & ~(paint | asphalt)).astype('B'), cv2.MORPH_OPEN,
+                                    np.ones((3, 3), 'B'))
+        near_kerb = cv2.dilate(pavement, np.ones((5, 5), 'B')) > 0
+        surface = np.where(paint & ~near_kerb, -2, -1)
+        surface[road] = 1
+        surface[road & paint & near_kerb] = 2
+        self.grid[visible] = surface[visible]
+        self.last_seen[visible] = self.seen_at - self.epoch
+
+    def divided_lane_angle(self, overlay=None, approach_angle=None):
+        """Target the roadway between the median's right edge and the outer kerb."""
+        if monotonic() - self.seen_at > .5:
+            return None
+        fresh = self.last_seen > monotonic() - self.epoch - .5
+        centres = []
+        for forward in np.arange(6., 18.1, 1.):
+            column = ORIGIN[0] + round(forward/CELL)
+            strip = np.where(fresh[:, column], self.grid[:, column], 0)
+            edges = np.flatnonzero(np.diff(np.r_[False, strip > 0, False]))
+            bands = []
+            for low, high in edges.reshape(-1, 2):
+                if (low > 0 and high < ROWS and strip[low-1] < 0 and strip[high] < 0
+                        and 1.9 <= (high-low)*CELL <= 5.8):
+                    bands.append((low, high))
+            if overlay is not None:
+                overlay.candidates.extend((forward, ((lo+hi-1)/2 - ORIGIN[1])*CELL)
+                                          for lo, hi in bands)
+            # Rows increase to the left. The first band of the pair is the
+            # right-hand carriageway. Require visible pavement between them.
+            for (low, high), (left, _) in zip(bands, bands[1:]):
+                centre = ((low + high - 1)/2 - ORIGIN[1])*CELL
+                if ((high-low)*CELL <= 4.6 and .45 <= (left-high)*CELL <= 5. and np.all(strip[high:left] < 0)
+                        and abs(centre) < 4.):
+                    centres.append((forward, centre))
+                    break
+        if len(centres) >= 3:
+            distances, offsets = np.array(centres).T
+            slope, intercept = np.polyfit(distances, offsets, 1)
+            if abs(slope) <= .45 and np.max(abs(offsets - slope*distances - intercept)) <= .45:
+                if overlay is not None:
+                    overlay.divided_centres = centres
+                return self.entry_angle(slope, intercept, fresh, overlay, exit_start=distances.min())
+        if approach_angle is not None:
+            return self.entry_angle(np.tan(approach_angle), 0., fresh, overlay)
+        return None
+
+    def entry_angle(self, slope, intercept, fresh, overlay=None, exit_start=None):
+        # The target ranks paths only after the near-field footprint check.
+        obstacle = fresh & ((self.grid == -1) | (self.grid == 2))
+        clearance = cv2.distanceTransform((~obstacle).astype('B'), cv2.DIST_L2, 5) * CELL
+        margins = np.full(ENTRY_X.shape, 3., dtype=np.float32)
+        for indices, blind in ENTRY_FOOTPRINT:
+            observed = fresh.ravel()[indices]
+            local = np.where(observed, clearance.ravel()[indices], np.where(blind, 3., 0.))
+            np.minimum(margins, local, out=margins)
+        clear = margins >= .15
+        horizon = np.where(clear.all(axis=1), clear.shape[1], np.argmin(clear, axis=1))
+        error = np.abs(ENTRY_CENTRE_Y - slope*ENTRY_CENTRE_X - intercept)
+        feasible = horizon >= 20  # At least 5 m of fully checked travel at 2.6 m/s.
+        if exit_start is not None:
+            at_exit = ENTRY_CENTRE_X >= exit_start
+            feasible &= np.all(~at_exit | (error <= 1.), axis=1)
+            feasible &= error[:, -1] <= 1.
+        if not feasible.any():
+            return None
+        margin = margins[:, :20].min(axis=1)
+        cost = (error[:, -10:].mean(axis=1) + .35*error.mean(axis=1)
+                + 2.*abs(ENTRY_YAW[:, -1]-np.arctan(slope))
+                + np.maximum(.4-margin, 0)
+                + abs(ENTRY_FIRST) + .6*abs(ENTRY_FIRST-self.last_angle) + .15*abs(ENTRY_SECOND-ENTRY_FIRST))
+        cost += .45*(clear.shape[1]-horizon)
+        best = np.argmin(np.where(feasible, cost, np.inf))
+        if overlay is not None:
+            overlay.entry_path = np.column_stack((ENTRY_CENTRE_X[best], ENTRY_CENTRE_Y[best]))[:horizon[best]]
+        self.last_angle = float(ENTRY_FIRST[best])
+        return self.last_angle
+
+    def exit_centre(self, bearing):
+        """Find a painted centreline parallel to the intended exit, in camera coordinates."""
+        contours, _ = cv2.findContours(self.yellow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        tangent = np.array([np.cos(bearing), np.sin(bearing)])
+        normal = np.array([-tangent[1], tangent[0]])
+        best = None
+        for contour in contours:
+            pts = (contour[:,0].astype(float) - ORIGIN) * CELL
+            if len(pts) < 12:
+                continue
+            along = pts @ tangent
+            across = pts @ normal
+            length = np.ptp(along)
+            if length < 2.2 or np.ptp(across) > .65 + .16*length:
+                continue
+            if np.max(along) < 3:
+                continue
+            # Use the observed line's angle as well as its lateral placement.
+            slope, intercept = np.polyfit(along, across, 1)
+            if abs(slope) > .33:
+                continue
+            if best is None or length > best[0]:
+                best = (length, normal - slope*tangent, intercept - self.half_width)
+        return None if best is None else best[1:]
+
+    def choose(self, remaining, lane_angle, overlay=None):
+        """Score short trajectories using camera clearance and the requested exit bearing."""
+        if (monotonic() - self.seen_at > 1. or self.pose is None or
+                np.linalg.norm(self.pose[:2] - self.seen_position) > 2.):
+            return None
+        known = self.last_seen > monotonic() - self.epoch - 1.
+        road = ((self.grid > 0) & known).astype('B')
+        # A thin transverse paint/shadow gap is not a pavement island.
+        road = cv2.morphologyEx(road, cv2.MORPH_CLOSE, np.ones((3,3), np.uint8))
+        clearance = cv2.distanceTransform(road, cv2.DIST_L2, 3) * CELL
+        angles = np.linspace(-.58,.58,31)
+        curvature = np.tan(angles[:,None]) / 2.5
+        travel = np.arange(1., 10., .4)
+        arc = np.broadcast_to(travel,(len(angles),len(travel))).copy()
+        aligned = curvature[:,0]*remaining > 1e-4
+        arc[aligned] = np.minimum(arc[aligned], (remaining / curvature[aligned]))
+        yaw = curvature * arc
+        x = arc*np.sinc(yaw/np.pi) - 1.25 + (travel-arc)*np.cos(yaw)
+        y = .5*arc*yaw*np.sinc(yaw/(2*np.pi))**2 + (travel-arc)*np.sin(yaw)
+        # Assess both sides at the front, centre and rear, in the visible or
+        # recently observed corridor. Immediately under the vehicle is blind.
+        worst = np.full_like(x, 3.)
+        evidence = np.zeros_like(x)
+        for longitudinal in (-.8, 1.25, 3.3):
+            for lateral in (-.875, .875):
+                cx = x + longitudinal*np.cos(yaw) - lateral*np.sin(yaw)
+                cy = y + longitudinal*np.sin(yaw) + lateral*np.cos(yaw)
+                col = np.clip(np.rint(cx/CELL + ORIGIN[0]).astype(int),0,COLS-1)
+                row = np.clip(np.rint(cy/CELL + ORIGIN[1]).astype(int),0,ROWS-1)
+                observed = known[row,col]
+                evidence += observed
+                worst = np.minimum(worst,np.where(observed, clearance[row,col], 2.))
+        acceptable = (evidence[:,travel<=5].sum(axis=1) >= 9)
+        # Reward progress toward the requested side only where the camera
+        # supports it. A turn into a kerb loses to continuing to the opening.
+        score = (1.8 * np.mean(np.minimum(worst, 1.3),axis=1)
+                 - 5 * np.mean(worst < .12,axis=1)
+                 - 2 * np.mean((worst < .12)[:,travel<=5],axis=1)
+                 - 1.2 * abs(wrap(remaining-yaw[:,-1]))
+                 - .5 * abs(angles-self.last_angle)
+                 - .10 * np.mean(6-evidence,axis=1))
+        exit_line = self.exit_centre(remaining)
+        if exit_line is not None:
+            normal, offset = exit_line
+            centre_error = np.abs((x+1.25*np.cos(yaw))*normal[0]
+                                  + (y+1.25*np.sin(yaw))*normal[1] - offset)
+            # Far paint can be visible across an intersection before near-field
+            # lane pairs appear. Reward merging on the correct side of it.
+            score -= 1.4 * np.mean(np.minimum(centre_error[:,travel>6], 8.),axis=1)
+        if abs(remaining) < .50 and lane_angle is not None:
+            score -= 8*abs(angles-lane_angle)
+        acceptable &= np.mean((worst < .10)[:, travel<=5],axis=1) < .55
+        clear = acceptable & np.all(worst[:,travel<=6] >= .10,axis=1)
+        if np.any(clear):
+            acceptable = clear
+        score[~acceptable] = -np.inf
+        if not np.any(acceptable):
+            return None
+        if overlay is not None:
+            # Display only endpoints of paths the planner retained.
+            end_x = x[acceptable, -1] + 1.25*np.cos(yaw[acceptable, -1])
+            end_y = y[acceptable, -1] + 1.25*np.sin(yaw[acceptable, -1])
+            overlay.candidates.extend(zip(end_x, end_y))
+        self.last_angle = float(angles[np.argmax(score)])
+        return self.last_angle

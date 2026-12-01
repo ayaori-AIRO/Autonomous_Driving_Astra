@@ -40,7 +40,7 @@ source ros2_ws/install/setup.bash
 ros2 launch astra_driver drive.launch.py
 ```
 
-`astra_driver`는 공개된 코스 그림의 파란 경로를 따라갑니다. 휠 이동량과 IMU 방향으로 위치를 추정하고 카메라의 중앙선·차로 경계와 정지선으로 보정합니다. 빨간불과 노란불에 정지하고, 마지막 정문 출구 차로에서 제동합니다. 이번 구현의 대상은 `--no-scenario`입니다.
+`astra_driver`는 출발 후 휠 오도메트리 이동량을 미터 단위로 누적합니다. 실측한 거리에서 좌·우회전을 준비하고 전방 카메라로 차선과 도로 경계를 확인하며 조향합니다. 2번 정지선에서는 중앙분리대 오른쪽 차로를 추종합니다. 빨간불과 노란불에 정지하고, 마지막 정문 출구 차로에서 제동합니다. 이번 구현의 대상은 `--no-scenario`입니다.
 
 창 없이 완주와 위반을 확인하려면 시뮬레이터와 주행 노드를 끈 상태에서 다음 명령을 실행합니다.
 
@@ -48,7 +48,7 @@ ros2 launch astra_driver drive.launch.py
 ./scripts/grade.sh --no-scenario --launch "ros2 launch astra_driver drive.launch.py display:=false"
 ```
 
-- 영상 처리 창: 주행할 때 시뮬레이터 창과 함께 띄울 것. 인식 결과뿐 아니라 영상 처리 과정도 보이게
+- 기본 실행 시 정면 카메라 원본과 황색·백색 차선 후보 마스크를 나란히 표시합니다. `display:=false`로 실행하면 창을 끕니다.
 - 시뮬레이터 옵션: `--seed N`(같은 판 재현), `--no-scenario`(미션 없는 판), `--headless`(창 없이), `--result PATH`(결과 파일)
 - 리셋: `ros2 service call /reset_simulation std_srvs/srv/Trigger` (출발 지점으로, 새 판, `/odom` 원점)
 - 출발: 정문 도로 끝, 정문 횡단보도 신호 바로 앞. 도착: 한 바퀴 뒤 정문 나가는 차로에 정지

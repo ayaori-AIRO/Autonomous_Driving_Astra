@@ -1,51 +1,73 @@
-"""Exercise the complete route, including the shared outbound/return junction."""
-from math import cos, radians, sin, tan
-
 import numpy as np
 import pytest
 
-from astra_driver.course import PATH, SAMPLES, SIGNALS, project
+from astra_driver import course
 from astra_driver.controller import CourseController
 
 
-@pytest.mark.parametrize("wheel_scale", [1., 0.997, 1.003])
-def test_course_with_braking_and_wheel_error(wheel_scale):
-    state = CourseController()
-    state.heading = radians(208)
-    actual = PATH[0].copy()
-    actual_progress = 0.
-    stopped_on_red = False
-    for tick in range(30_000):  # 1500 s at 20 Hz
-        state.progress = SAMPLES[project(state.position, state.progress)]
-        actual_progress = SAMPLES[project(actual, actual_progress)]
-        gap = SIGNALS[state.signal] - actual_progress if state.signal < len(SIGNALS) else np.inf
-        state.light = ('red' if tick % 600 < 180 else 'green') if -1 < gap < 24 else None
-        state.line = gap if 2.5 < gap < 20 else None
-        speed, steering = state.drive()
-        stopped_on_red |= state.light == 'red' and speed == 0 and state.speed < .15
-        state.speed += np.clip(speed - state.speed, -.33, .15)
-        state.heading += state.speed * tan(steering) * .05 / 2.5
-        step = state.speed * .05 * np.array([cos(state.heading), sin(state.heading)])
-        actual += step
-        state.position += step * wheel_scale
-        if state.done and state.speed < .15:
-            break
-    assert stopped_on_red
-    assert state.done
-    assert state.signal == len(SIGNALS)
-    assert np.linalg.norm(actual - PATH[-1]) < 5
+def test_distance_integrates_path_length_and_reset():
+    c = CourseController()
+    for x, y in [(0, 0), (1, 0), (1, 2), (2, 2)]:
+        c.wheel_motion(x, y, 1.)
+    assert c.progress == 4.
+    c.wheel_motion(0, 0, 0.)
+    assert c.progress == 0.
+    assert c.turn_index == 0
 
 
-def test_green_entry_ignores_cross_traffic_light_and_rearms_at_next_signal():
-    state = CourseController()
-    state.progress = SIGNALS[0] - 3.8
-    state.line = 3.8
-    state.light = 'green'
-    assert state.signal_speed(6., 0., 0.) == 6.
-    state.light = 'red'
-    state.line = None
-    assert state.signal_speed(6., 0., 0.) == 6.
-    state.progress = SIGNALS[0] + 4
-    state.signal_speed(6., 0., 0.)
-    state.progress = SIGNALS[1] - 3
-    assert state.signal_speed(6., 0., 0.) == 0.
+@pytest.mark.parametrize('heading', [-2.3, .2])
+def test_turn_starts_at_odometer_reading_in_any_orientation(heading):
+    c = CourseController()
+    c.heading = heading
+    frame = np.zeros((240, 320, 3), np.uint8)
+    c.progress = course.TURNS[0][0] - 3.
+    c.observe_turn(frame)
+    assert not c.turn_active
+    c.progress += 3.
+    for _ in range(3):
+        c.observe_turn(frame)
+    assert c.turn_active and c.turn_sign == -1
+    assert c.drive() == (0., 0.)  # turn needs a visible corridor
+    c.progress = course.FINISH_M
+    assert c.drive() == (0., 0.) and c.done
+
+
+def test_straight_crossing_rejects_left_branch():
+    c = CourseController()
+    c.heading = .3
+    c.line, c.light = 8., 'green'
+    c.observe_turn(np.zeros((240, 320, 3), np.uint8))
+    c.progress = 10.
+    c.heading += .1
+    c.visual_angle = .4
+    speed, angle = c.drive()
+    assert speed > 0 and angle < 0
+
+
+def test_wait_for_green_even_if_red_disappears():
+    c = CourseController()
+    c.visual_angle = .03
+    c.line = 4.
+    for c.light, speed in [('red', 0.), (None, 0.), ('green', 6./1.09)]:
+        assert c.drive()[0] == pytest.approx(speed)
+
+
+def test_second_signal_targets_the_offset_lane_to_the_right_of_the_median():
+    from time import monotonic
+    from astra_driver.turn import X, Y
+
+    c = CourseController()
+    view = c.turn_view
+    view.seen_at = monotonic()
+    view.last_seen.fill(view.seen_at - view.epoch)
+    c.progress = course.SIGNAL_METRES[1] + 12.
+    for centre, expected_sign in [(-1., -1), (0., 0), (.5, 1)]:
+        road = (X < 6.) | (abs(Y-centre) < 1.5) | (abs(Y-centre-5) < 1.5)
+        view.grid[:] = np.where(road, 1, -1)
+        c.divided_angle = view.divided_lane_angle()
+        speed, angle = c.drive()
+        assert speed > 0 and angle is not None
+        assert abs(angle) < .02 if not expected_sign else expected_sign*angle > .03
+    view.grid.fill(-1)
+    c.divided_angle = view.divided_lane_angle()
+    assert c.drive() == (0., 0.)

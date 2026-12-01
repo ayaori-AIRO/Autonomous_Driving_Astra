@@ -12,6 +12,7 @@ from sensor_msgs.msg import Image, Imu
 
 from .controller import CourseController
 from .vision import measure
+from .overlay import LaneOverlay
 
 
 class Driver(Node):
@@ -23,6 +24,7 @@ class Driver(Node):
         self.create_subscription(Imu, '/imu/data', self.imu, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/odom', self.odom, qos_profile_sensor_data)
         self.course = CourseController()
+        self.pending_display = None
         self.last_image = self.last_imu = self.last_odom = -float('inf')
         self.create_timer(.05, self.control)
 
@@ -40,26 +42,32 @@ class Driver(Node):
             return
         rgb = np.frombuffer(m.data, np.uint8).reshape(m.height, m.step)[:,:m.width*3]
         rgb = rgb.reshape(m.height, m.width, 3)
-        lane, line, light, yellow, white = measure(rgb, self.course.pitch)
+        overlay = LaneOverlay() if self.display else None
+        lane, line, light, yellow, white, angle, width = measure(rgb, self.course.pitch, overlay)
+        self.course.visual_angle = angle
         self.course.lane, self.course.line, self.course.light = lane, line, light
+        self.course.observe_turn(rgb, width, overlay)
         self.last_image = monotonic()
         if self.display:
-            raw = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-            info = f'{self.course.progress:.0f} m | {self.course.light or "--"} | {self.course.speed:.1f} m/s'
-            cv2.putText(raw, info, (10, 30), 0, .75, (0, 210, 255), 2)
-            masks = cv2.merge((white, white | yellow, white | yellow))
-            cv2.imshow('Astra | camera / lane masks', cv2.hconcat([raw, masks]))
-            cv2.waitKey(1)
+            self.pending_display = (overlay, rgb, self.course.pitch, yellow, white)
 
     def control(self):
         msg = AckermannDrive()
         oldest = min(self.last_image, self.last_imu, self.last_odom)
+        frame = self.pending_display
+        self.pending_display = None
         if monotonic() - oldest < .5:
-            msg.speed, msg.steering_angle = self.course.drive()
+            msg.speed, msg.steering_angle = self.course.drive(frame[0] if frame else None)
         self.pub.publish(msg)
+        if frame:
+            overlay, rgb, pitch, yellow, white = frame
+            raw = overlay.draw(rgb, pitch, self.course, msg.speed, msg.steering_angle)
+            masks = cv2.merge((white, white | yellow, white | yellow))
+            cv2.imshow('Astra | camera / lane masks', cv2.hconcat([raw, masks]))
+            cv2.waitKey(1)
         self.get_logger().info(
-            f'{self.course.progress:.1f} m, v={self.course.speed:.1f}, signal={self.course.signal+1}, '
-            f'light={self.course.light}, wait={self.course.wait}, command={msg.speed:.1f}',
+            f'{self.course.progress:.1f} m, v={self.course.speed:.1f}, '
+            f'turn={self.course.turn_index}/{self.course.turn_active}, angle={self.course.turn_angle}, light={self.course.light}, wait={self.course.wait}, command={msg.speed:.1f}',
             throttle_duration_sec=10.)
 
 
