@@ -35,6 +35,7 @@ class LaneGap:
     """Lane boundaries observed on successive image rows, in vehicle metres."""
     def __init__(self):
         self.rows = []
+        self.local_road_plane = False
 
     def target(self):
         if len(self.rows) < 6:
@@ -70,6 +71,27 @@ class LaneGap:
         return None
 
 
+def is_stop_bar(white, asphalt, row, left, right, forward_by_row):
+    """Check the near and far edges of a transverse stripe at five columns."""
+    if asphalt is None:
+        return False
+    cols = np.linspace(left, right - 1, 7, dtype=int)[1:-1]
+    off_paint = white[:, cols] == 0
+    above = off_paint[:row][::-1]
+    below = off_paint[row+1:]
+    bounded = above.any(axis=0) & below.any(axis=0)
+    far = row - 1 - above.argmax(axis=0)
+    near = row + 1 + below.argmax(axis=0)
+    # Measure paint thickness between half-pixel edges on the ground plane.
+    thickness = ((forward_by_row[far] + forward_by_row[far+1])
+                 - (forward_by_row[near] + forward_by_row[near-1])) / 2
+    # Sample two pixels beyond each paint edge to clear antialiasing.
+    road_before = asphalt[np.minimum(near+1, len(white)-1), cols]
+    road_after = asphalt[np.maximum(far-1, 0), cols]
+    supported = bounded & (thickness >= .06) & (thickness <= .9) & road_before & road_after
+    return np.count_nonzero(supported) >= 4
+
+
 def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
     height, width = yellow.shape
     focal = width / 2  # horizontal FOV = 90 degrees
@@ -78,7 +100,13 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
     offsets = []
     distant_offsets = []
     paired = []
+    road_plane_pairs = []
+    grade_corrected_rows = 0
     stop_bar = None
+    mount_tilt = np.deg2rad(5)
+    rays = (np.arange(height) - height/2) / focal
+    local_down = np.sin(mount_tilt) + rays*np.cos(mount_tilt)
+    forward_by_row = 1.4 + 1.2*(cosine-rays*sine)/np.maximum(.001, sine+rays*cosine)
     for row in range(int(height*.49), int(height*.95), 2):
         ray = (row - height/2) / focal
         down = sine + ray*cosine
@@ -95,8 +123,9 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
         widths = (right - left) * metres_per_pixel
         # A stop bar spans our lane, unlike the individual zebra stripes.
         bars = (widths > 2.) & (widths < 5.) & (left < width/2) & (right > width/2)
-        if np.any(bars):
-            stop_bar = forward
+        for lo, hi in zip(left[bars], right[bars]):
+            if is_stop_bar(white, asphalt, row, lo, hi, forward_by_row):
+                stop_bar = forward
 
         if not 3.0 < forward < 24:
             continue
@@ -143,14 +172,43 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
         inner = valid[-1]
         centreline = (width/2 - (inner[0] + inner[-1])/2) * metres_per_pixel
         lane_widths = centreline - thin
-        bounds = thin[(lane_widths > 2.1) & (lane_widths < 4.6)]
-        if gap is not None and forward <= 15 and len(bounds):
-            gap.rows.append((forward, centreline, max(bounds)))
-        if overlay is not None and len(bounds):
-            overlay.candidates.append((forward, (centreline + max(bounds))/2))
-        offset = (centreline + max(bounds))/2 if len(bounds) else centreline - 1.65
-        if len(bounds) and forward < 9:
-            paired.append((forward, centreline, max(bounds)))
+        # A downhill road shares the vehicle's grade. Intersecting its rays
+        # with a horizontal plane can make a full lane appear too narrow.
+        # Validate the nearest right-hand stripe on the local road plane too,
+        # and keep the overlay in its original projection.
+        bounds = thin[lane_widths > 0.]
+        right_mark = None
+        if len(bounds):
+            right_mark = max(bounds)
+            span = centreline - right_mark
+            local_span = span*down/max(.001, local_down[row])
+            valid_width = span < 4.6 and (span > 2.1 or 2.1 < local_span < 4.6)
+            # Require continuous asphalt between paint stripes; parking lines
+            # beyond a bright sidewalk must not become the receiving boundary.
+            right_col = round(width/2 - right_mark/metres_per_pixel)
+            inset = max(1, round(.14/metres_per_pixel))
+            inside = slice(inner[-1] + inset, right_col - inset)
+            road = asphalt is None or (right_col-inner[-1] > 2*inset
+                                       and asphalt[row, inside].mean() >= .85)
+            if not (valid_width and road):
+                right_mark = None
+            elif 2.1 < local_span < 4.6:
+                scale = local_span/span
+                local_forward = 1.4 + depth*scale*(np.cos(mount_tilt) - ray*np.sin(mount_tilt))
+                if 3. < local_forward < 9.:
+                    road_plane_pairs.append((local_forward, centreline*scale, right_mark*scale))
+                    if span <= 2.1:
+                        grade_corrected_rows += 1
+        if right_mark is None:
+            offset = centreline - 1.65
+        else:
+            offset = (centreline + right_mark)/2
+            if gap is not None and forward <= 15:
+                gap.rows.append((forward, centreline, right_mark))
+            if overlay is not None:
+                overlay.candidates.append((forward, offset))
+            if forward < 9:
+                paired.append((forward, centreline, right_mark))
         if forward < 6.5:
             offsets.append(offset)
         else:
@@ -170,6 +228,17 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
         overlay.lane_centres = [(d, (l+r)/2) for d, l, r in paired]
     angle = lane_steering(paired)
     width = np.median([l-r for _, l, r in paired]) if angle is not None else None
+    if grade_corrected_rows >= 4:
+        # Fit both edges in one plane. Mixing their apparent widths across
+        # distances can put the predicted vehicle outside even a centred lane.
+        road_angle = lane_steering(road_plane_pairs)
+        if road_angle is not None:
+            if gap is not None:
+                gap.local_road_plane = True
+            x, left, right = np.asarray(road_plane_pairs).T
+            lane = float(np.median(((left+right)/2)[x < 6.5]))
+            angle = road_angle
+            width = float(np.median(left-right))
     return lane, stop_bar, angle, width
 
 

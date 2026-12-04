@@ -152,3 +152,56 @@ def test_gap_requires_the_same_right_boundary_on_approach_and_exit():
         # A new pair across a lateral jump belongs to another road.
         gap.rows.append((x, 2.8 if x >= 7. else np.nan, -.4 if x >= 7. else -1.55))
     assert gap.target() is None
+
+
+@pytest.mark.parametrize('pitch', [-.08, 0., .08])
+def test_stop_bar_has_bounded_thickness_and_asphalt_on_both_sides(pitch):
+    import numpy as np
+
+    row, col = np.indices((480, 640))
+    tilt = np.deg2rad(5) + pitch
+    ray = (row-240)/320
+    depth = 1.2 / np.maximum(.001, np.sin(tilt) + ray*np.cos(tilt))
+    forward = 1.4 + depth*(np.cos(tilt)-ray*np.sin(tilt))
+    lateral = (320-col)/320*depth
+    road = np.full((480, 640, 3), (80, 83, 90), np.uint8)
+    band = (forward >= 6.) & (forward < 6.4) & (abs(lateral) < 1.6)
+    road[band] = 255
+    assert measure(road, pitch)[1] == pytest.approx(6., abs=.18)
+
+    # A bright sidewalk can span a lane's width but extends along the road.
+    bright = road.copy()
+    bright[(forward > 2.) & (forward < 10.) & (abs(lateral) < 1.6)] = 230
+    assert measure(bright, pitch)[1] is None
+
+    # Even a thin bright strip at the lip of a sidewalk lacks road beyond it.
+    road[(forward >= 6.4) & (abs(lateral) < 1.8)] = (170, 168, 161)
+    assert measure(road, pitch)[1] is None
+
+
+@pytest.mark.parametrize('pitch', [.08, .15])
+def test_downhill_keeps_inner_painted_pair_while_approaching_right_kerb(pitch):
+    import numpy as np
+
+    row, col = np.indices((480, 640))
+    tilt = np.deg2rad(5.)
+    ray = (row-240)/320
+    y = (320-col)/320 * 1.2/np.maximum(.01, np.sin(tilt)+ray*np.cos(tilt))
+    frame = np.full((480, 640, 3), (88, 90, 100), np.uint8)
+    frame[(abs(y-1.9) < .05) | (abs(y-2.15) < .05)] = (255, 220, 0)
+    frame[abs(y+.3) < .05] = 255
+    frame[(y < -.6) & (y > -1.6)] = (230, 227, 219)  # sidewalk
+    frame[abs(y+2.1) < .06] = 255  # parking marking
+
+    from astra_driver.vision import LaneGap
+
+    gap = LaneGap()
+    lane, _, _, _, _, angle, width = measure(frame, pitch, gap=gap)
+    assert gap.local_road_plane
+    assert lane == pytest.approx(.8, abs=.05)
+    assert width == pytest.approx(2.2, abs=.06)
+    assert angle > .06
+
+    # Loss of the right stripe must not yield a pair across the sidewalk.
+    frame[abs(y+.3) < .05] = (88, 90, 100)
+    assert measure(frame, pitch)[5:] == (None, None)

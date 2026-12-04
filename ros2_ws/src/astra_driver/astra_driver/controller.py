@@ -19,6 +19,8 @@ class CourseController:
         self.turn_view = TurnView()
         self.turn_index = self.exit_frames = self.entry_frames = 0
         self.turn_active = self.wait = self.done = False
+        self.last_grade_distance = -np.inf
+        self.turn_on_grade = False
         self.turn_angle = self.visual_angle = None
         self.lane = self.line = self.light = None
         self.crossed_until = self.straight_until = -1.
@@ -48,18 +50,28 @@ class CourseController:
     def observe_turn(self, rgb, width=None, overlay=None, gap=None):
         if self.heading is None:
             return
+        if gap is not None and gap.local_road_plane:
+            self.last_grade_distance = self.progress
         if not self.turn_active and self.turn_index < len(course.TURNS):
             distance, direction = course.TURNS[self.turn_index]
             at_entry = self.progress >= distance - 2. and self.visual_angle is None
             self.entry_frames = self.entry_frames + 1 if at_entry else 0
-            if self.entry_frames >= 3 or self.progress >= distance + 6.:
+            if self.entry_frames >= 3 or self.progress >= distance + (0. if direction == 'right' else 6.):
                 self.entry_frames = 0
                 self.turn_active = True
+                self.turn_on_grade = self.progress - self.last_grade_distance < 8.
                 self.exit_frames = 0
                 self.entry_heading = self.heading
                 self.turn_sign = 1 if direction == 'left' else -1
 
-        self.turn_view.update(rgb, self.pitch, self.local_position, self.heading)
+        # Keep the plane confirmed by the approach markings through the
+        # intersection, where the markings disappear. Otherwise the projected
+        # opening shrinks downhill and the planner keeps selecting straight.
+        local_turn = self.turn_active and self.turn_on_grade
+        self.turn_view.update(rgb, 0. if local_turn else self.pitch, self.local_position, self.heading)
+        if local_turn and overlay is not None:
+            overlay.candidates.clear()
+            overlay.local_turn_plane = True
         self.gap_active = False
         if self.at_divided_crossing():
             approach = self.visual_angle
@@ -75,7 +87,8 @@ class CourseController:
             self.turn_view.half_width = .85*self.turn_view.half_width + .15*width/2
         if not self.turn_active:
             if (self.progress > self.straight_until and self.line is not None
-                    and self.line < 12 and self.light is not None):
+                    and self.line < 12 and self.light is not None
+                    and any(abs(m - self.progress - self.line) < 12. for m in course.SIGNAL_METRES)):
                 # Hold the approach lane across a straight junction until
                 # the far carriageway is visible beyond the median nose.
                 self.approach_heading = self.heading
@@ -87,10 +100,21 @@ class CourseController:
         remaining = wrap(self.turn_sign*pi/2 - rotated)
         lane_found = (self.turn_sign*rotated > .65 and self.visual_angle is not None
                       and self.lane is not None)
-        if lane_found:
-            remaining = float(np.clip(remaining, -.35, .35))
-        self.turn_angle = self.turn_view.choose(remaining, self.visual_angle if lane_found else None, overlay)
+        exit_observed = lane_found and abs(remaining) < .60
+        if self.turn_sign < 0 and exit_observed:
+            # Once facing the receiving lane use its measured two borders.
+            # The intersection planner can otherwise keep favouring straight
+            # travel on the wide pavement while straddling the centreline.
+            self.turn_angle = self.visual_angle
+            self.turn_view.last_angle = self.turn_angle
+        else:
+            if lane_found and self.turn_sign > 0:
+                remaining = float(np.clip(remaining, -.35, .35))
+            self.turn_angle = self.turn_view.choose(remaining, self.visual_angle if lane_found else None, overlay,
+                                                    right_turn=self.turn_sign < 0)
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
+        if self.turn_sign < 0:
+            aligned = aligned and exit_observed and abs(self.lane) < .25
         self.exit_frames = self.exit_frames + 1 if aligned else 0
         if self.exit_frames >= 4:
             self.turn_active = False
@@ -159,4 +183,9 @@ class CourseController:
                 speed = 6./(1 + 3*abs(angle))
         if angle is None:
             return 0., 0.
+        if not self.turn_active and self.turn_index < len(course.TURNS):
+            distance, direction = course.TURNS[self.turn_index]
+            if direction == 'right':
+                # Arrive at the opening at turn speed even after a green light.
+                speed = min(speed, 2.4 + .35*max(0., distance - self.progress - 2.))
         return float(self.signal_speed(min(speed, max(.6, .4*remaining)))), float(angle)

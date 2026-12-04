@@ -100,3 +100,66 @@ def test_median_entry_bends_around_near_kerb_before_joining_straight_exit(side):
     # Keep the same identifiable exit but close every near-field route.
     view.grid[(X > 4) & (X < 5)] = -1
     assert view.divided_lane_angle(approach_angle=0.) is None
+
+
+def test_right_turn_approach_and_exit_follow_the_visible_lane():
+    c = CourseController()
+    c.heading = 0.
+    c.progress = TURNS[0][0] - .5
+    c.lane, c.visual_angle = -.3, -.09
+    assert c.drive() == (2.4, -.09)
+
+    frame = np.zeros((240, 320, 3), np.uint8)
+    c.progress = TURNS[0][0]
+    c.observe_turn(frame)
+    assert c.turn_active
+    c.heading = -np.pi/2
+    c.lane, c.visual_angle = -.7, -.15
+    c.observe_turn(frame)
+    assert c.turn_active and c.drive() == (2.4, -.15)
+
+
+def test_right_turn_corner_clearance_to_painted_exit():
+    view = observed_view(np.ones_like(X, dtype=bool))
+    bearing = -.8
+    along = X*np.cos(bearing) + Y*np.sin(bearing)
+    across = -X*np.sin(bearing) + Y*np.cos(bearing)
+    view.yellow[:] = (abs(across-3.) < .16) & (along > 1) & (along < 12)
+    angle = view.choose(bearing, None, right_turn=True)
+    # Predict the front left corner through the next six metres.
+    travel = np.arange(1., 6., .4)
+    curvature = np.tan(angle)/2.5
+    arc = np.minimum(travel, bearing/curvature)
+    yaw = arc*curvature
+    x = np.sin(yaw)/curvature - 1.25 + (travel-arc+3.3)*np.cos(yaw) - .875*np.sin(yaw)
+    y = (1.-np.cos(yaw))/curvature + (travel-arc+3.3)*np.sin(yaw) + .875*np.cos(yaw)
+    assert np.max(-x*np.sin(bearing) + y*np.cos(bearing)) < 3.-.1
+
+
+def test_almost_parallel_to_yellow_still_steers_back_into_right_lane():
+    view = observed_view((Y < 4.) & (Y > -2.))
+    # The left side of the car is 0.875 m from its centre. Almost finishing
+    # the heading change still leaves a lateral correction to make.
+    view.yellow[:] = (abs(Y-.8) < .15) & (X > 2.5) & (X < 12.)
+    assert view.choose(-.06, None, right_turn=True) < -.04
+
+
+def test_turn_uses_recent_approach_plane_after_paint_disappears():
+    from unittest.mock import patch
+    from astra_driver.vision import LaneGap
+
+    c = CourseController()
+    c.heading, c.pitch, c.turn_index = 0., .08, 2
+    frame = np.zeros((240, 320, 3), np.uint8)
+    c.progress = TURNS[2][0] - 3.
+    gap = LaneGap()
+    gap.local_road_plane = True
+    with patch.object(c.turn_view, 'update', wraps=c.turn_view.update) as update:
+        c.observe_turn(frame, gap=gap)
+        assert update.call_args.args[1] == .08
+        c.progress = TURNS[2][0]
+        c.observe_turn(frame, gap=LaneGap())
+        assert c.turn_active and update.call_args.args[1] == 0.
+        c.progress += 12.
+        c.observe_turn(frame, gap=LaneGap())
+        assert update.call_args.args[1] == 0.

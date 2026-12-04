@@ -71,3 +71,15 @@ def test_second_signal_targets_the_offset_lane_to_the_right_of_the_median():
     view.grid.fill(-1)
     c.divided_angle = view.divided_lane_angle()
     assert c.drive() == (0., 0.)
+
+
+def test_fourth_stop_rejects_early_bar_but_brakes_without_paint_on_red():
+    c = CourseController()
+    c.progress, c.turn_index, c.heading = 711.5, 2, 0.
+    c.visual_angle, c.light, c.line = .1, 'green', 3.2
+    c.observe_turn(np.zeros((240, 320, 3), np.uint8))
+    assert c.approach_heading is None and c.drive()[1] == .1
+
+    c.progress = course.SIGNAL_METRES[3] - 6.
+    c.light, c.line = 'red', None
+    assert c.drive()[0] == 0.

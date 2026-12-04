@@ -14,11 +14,12 @@ class LaneOverlay:
     divided_centres: list = field(default_factory=list)
     selected: list = field(default_factory=list)
     entry_path: np.ndarray | None = None
+    local_turn_plane: bool = False
 
     def draw(self, rgb, pitch, course, speed, steer):
         raw = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         h, w = raw.shape[:2]
-        tilt = pitch + np.deg2rad(5)
+        tilt = (0. if self.local_turn_plane else pitch) + np.deg2rad(5)
         c, s = np.cos(tilt), np.sin(tilt)
 
         def project(points):

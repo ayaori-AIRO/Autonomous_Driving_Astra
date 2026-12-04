@@ -247,7 +247,7 @@ class TurnView:
                     slope, intercept = other_slope, other_intercept
         return normal - slope*tangent, intercept - self.half_width
 
-    def choose(self, remaining, lane_angle, overlay=None):
+    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False):
         """Score short trajectories using camera clearance and the requested exit bearing."""
         if (monotonic() - self.seen_at > 1. or self.pose is None or
                 np.linalg.norm(self.pose[:2] - self.seen_position) > 2.):
@@ -263,6 +263,10 @@ class TurnView:
         arc = np.broadcast_to(travel,(len(angles),len(travel))).copy()
         aligned = curvature[:,0]*remaining > 1e-4
         arc[aligned] = np.minimum(arc[aligned], (remaining / curvature[aligned]))
+        if right_turn and abs(remaining) < .6:
+            # Allow a lateral correction on the exit even after reaching its
+            # bearing. A steering command needs a real arc before straightening.
+            arc = np.minimum(travel, np.maximum(arc, 3.))
         yaw = curvature * arc
         x = arc*np.sinc(yaw/np.pi) - 1.25 + (travel-arc)*np.cos(yaw)
         y = .5*arc*yaw*np.sinc(yaw/(2*np.pi))**2 + (travel-arc)*np.sin(yaw)
@@ -270,6 +274,16 @@ class TurnView:
         # recently observed corridor. Immediately under the vehicle is blind.
         worst = np.full_like(x, 3.)
         evidence = np.zeros_like(x)
+        exit_line = self.exit_centre(remaining)
+        line_margin = np.full_like(x, np.inf)
+        if right_turn and exit_line is not None:
+            normal, offset = exit_line
+            tangent = np.array([normal[1], -normal[0]])
+            painted = self.yellow.astype(bool) & (abs(X*normal[0] + Y*normal[1]
+                                                     - offset - self.half_width) < .25)
+            along = X[painted]*tangent[0] + Y[painted]*tangent[1]
+        else:
+            along = np.empty(0)
         for longitudinal in (-.8, 1.25, 3.3):
             for lateral in (-.875, .875):
                 cx = x + longitudinal*np.cos(yaw) - lateral*np.sin(yaw)
@@ -277,6 +291,11 @@ class TurnView:
                 col = np.clip(np.rint(cx/CELL + ORIGIN[0]).astype(int),0,COLS-1)
                 row = np.clip(np.rint(cy/CELL + ORIGIN[1]).astype(int),0,ROWS-1)
                 observed = known[row,col]
+                if along.size:
+                    station = cx*tangent[0] + cy*tangent[1]
+                    beside_paint = (station >= along.min()) & (station <= along.max())
+                    margin = offset + self.half_width - (cx*normal[0] + cy*normal[1])
+                    line_margin = np.minimum(line_margin, np.where(beside_paint, margin, np.inf))
                 evidence += observed
                 worst = np.minimum(worst,np.where(observed, clearance[row,col], 2.))
         acceptable = (evidence[:,travel<=5].sum(axis=1) >= 9)
@@ -288,7 +307,6 @@ class TurnView:
                  - 1.2 * abs(wrap(remaining-yaw[:,-1]))
                  - .5 * abs(angles-self.last_angle)
                  - .10 * np.mean(6-evidence,axis=1))
-        exit_line = self.exit_centre(remaining)
         if exit_line is not None:
             normal, offset = exit_line
             centre_error = np.abs((x+1.25*np.cos(yaw))*normal[0]
@@ -299,9 +317,19 @@ class TurnView:
         if abs(remaining) < .50 and lane_angle is not None:
             score -= 8*abs(angles-lane_angle)
         acceptable &= np.mean((worst < .10)[:, travel<=5],axis=1) < .55
+        if right_turn and remaining < -.55:
+            acceptable &= angles <= .08
         clear = acceptable & np.all(worst[:,travel<=6] >= .10,axis=1)
         if np.any(clear):
             acceptable = clear
+        if along.size:
+            # Prefer turns that keep every body corner on our side of the
+            # visible exit marking. If already overlapping, favour recovery.
+            near_margin = line_margin[:, travel <= 8.]
+            clear_paint = acceptable & np.all(near_margin >= .32, axis=1)
+            if clear_paint.any():
+                acceptable = clear_paint
+            score -= 5.*np.maximum(.32-near_margin, 0.).mean(axis=1)
         score[~acceptable] = -np.inf
         if not np.any(acceptable):
             return None
