@@ -28,6 +28,10 @@ class CourseController:
         self.divided_angle = None
         self.gap_active = False
         self.gap_angle = None
+        self.yellow_lane_width = None
+        self.last_yellow_m = -np.inf
+        self.opposite_offset = None
+        self.opposite_at = -np.inf
 
     def orientation(self, q):
         self.heading = atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
@@ -59,6 +63,8 @@ class CourseController:
             if self.entry_frames >= 3 or self.progress >= distance + (0. if direction == 'right' else 6.):
                 self.entry_frames = 0
                 self.turn_active = True
+                self.yellow_lane_width = None
+                self.opposite_offset = None
                 self.turn_on_grade = self.progress - self.last_grade_distance < 8.
                 self.exit_frames = 0
                 self.entry_heading = self.heading
@@ -79,7 +85,28 @@ class CourseController:
                 approach = wrap(self.approach_heading-self.heading) if self.approach_heading is not None else 0.
             self.divided_angle = self.turn_view.divided_lane_angle(overlay, approach)
         elif not self.turn_active and gap is not None:
-            target = gap.target()
+            recent = self.progress - self.last_yellow_m < 40.
+            measured, centres = gap.through_lane(self.yellow_lane_width if recent else None)
+            recent_offset = self.opposite_offset if self.progress-self.opposite_at < 40. else None
+            offset_measure, opposite = gap.opposite_lane(recent_offset)
+            if offset_measure is not None:
+                self.opposite_offset = offset_measure
+                self.opposite_at = self.progress
+            if centres is None:
+                centres = opposite
+            if measured is not None:
+                self.yellow_lane_width = measured
+                self.last_yellow_m = self.progress
+            target = gap.target() if centres is None else None
+            if centres is not None:
+                lookahead = 4.5
+                offset = np.interp(lookahead, centres[:, 0], centres[:, 1])
+                self.gap_active = True
+                self.gap_angle = float(np.clip(atan2(5*offset, lookahead**2+offset**2), -.35, .35))
+                if overlay is not None:
+                    overlay.local_turn_plane = True
+                    overlay.candidates.clear()
+                    overlay.entry_path = np.vstack(([0., 0.], centres))
             if target is not None:
                 self.gap_active = True
                 self.gap_angle = self.turn_view.gap_angle(gap, target, overlay)

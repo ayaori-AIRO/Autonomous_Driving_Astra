@@ -36,6 +36,51 @@ class LaneGap:
     def __init__(self):
         self.rows = []
         self.local_road_plane = False
+        self.right_stripe = []
+        self.opposite_stripe = []
+
+    def opposite_lane(self, last_offset):
+        if len(self.opposite_stripe) < 8:
+            return None, None
+        rows = np.asarray(self.opposite_stripe[::-1])
+        x, left, offset = rows.T
+        if x[0] > 5.5 or x[-1] < 7. or np.max(np.diff(x)) > .7:
+            return None, None
+        slope, intercept = np.polyfit(x, left, 1)
+        if abs(slope) > .5 or np.max(abs(left-slope*x-intercept)) > .22:
+            return None, None
+        valid = np.isfinite(offset)
+        measured = None
+        if valid.sum() >= 5 and np.ptp(x[valid]) >= .5 and np.ptp(offset[valid]) < .4:
+            measured = float(np.median(offset[valid]))
+        if valid.all() or np.ptp(x[~valid]) < .6 or last_offset is None:
+            return measured, None
+        return measured, np.column_stack((x, left-last_offset))
+
+
+    def through_lane(self, last_width):
+        """Track the through road from its continuous right paint on the local road plane."""
+        if len(self.right_stripe) < 8:
+            return None, None
+        rows = np.asarray(self.right_stripe[::-1])
+        x, right, width = rows.T
+        if x[0] > 3.8 or x[-1] < 6. or np.max(np.diff(x)) > .65:
+            return None, None
+        slope, intercept = np.polyfit(x, right, 1)
+        if abs(slope) > .4 or np.max(abs(right - slope*x - intercept)) > .20:
+            return None, None
+        paired = np.isfinite(width)
+        measured = None
+        if paired.sum() >= 5 and np.ptp(x[paired]) >= .5 and np.ptp(width[paired]) < .35:
+            measured = float(np.median(width[paired]))
+        if paired.all() or np.ptp(x[~paired]) < .6 or (last_width is None and measured is None):
+            return measured, None
+        if measured is not None and last_width is not None and abs(measured-last_width) > .45:
+            return measured, None
+        half = (measured if measured is not None else last_width)/2
+        centres = np.column_stack((x, right + half))
+        return measured, centres
+
 
     def target(self):
         if len(self.rows) < 6:
@@ -140,6 +185,38 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
             stripe &= (before >= 0) & (after < width)
             stripe &= asphalt[row, before.clip(0, width-1)] & asphalt[row, after.clip(0, width-1)]
         thin = white_offsets[stripe]
+        if gap is not None and asphalt is not None and local_down[row] > 0:
+            # Use the road beneath the car as the reference on both sides of a grade.
+            scale = down/local_down[row]
+            local_x = 1.4 + depth*scale*(np.cos(mount_tilt) - ray*np.sin(mount_tilt))
+            if 3. <= local_x <= 8.5:
+                local_thin = thin*scale
+                lane_width = np.nan
+                centre = np.nan
+                mpp = metres_per_pixel*scale
+                edges_right = local_thin[(local_thin < 0.) & (local_thin > -3.5)]
+                if len(edges_right):
+                    edge = max(edges_right)
+                    u = round(width/2-edge/mpp)
+                    # The inside of the stripe must actually be drivable.
+                    inside = asphalt[row, max(0,u-round(1.75/mpp)):u-max(1,round(.12/mpp))]
+                    if inside.size and inside.mean() >= .92:
+                        lane_width = np.nan
+                        if len(pixels) and np.ptp(pixels)*mpp < .9:
+                            runs = np.split(pixels, np.flatnonzero(np.diff(pixels)>1)+1)
+                            run = runs[-1]
+                            span = (u-(run[0]+run[-1])/2)*mpp
+                            if .025 < len(run)*mpp < .36 and 1.85 < span < 4.4:
+                                lane_width = span
+                                centre = edge + span/2
+                        gap.right_stripe.append((local_x, edge, lane_width))
+                # The opposite outer stripe stays on the main road at a right-side
+                # junction. Calibrate its distance to our lane while yellow is visible.
+                opposite = local_thin[(local_thin > 1.9) & (local_thin < 6.5)]
+                if len(opposite):
+                    edge = min(opposite)
+                    offset = edge-centre
+                    gap.opposite_stripe.append((local_x, edge, offset if 2.4 < offset < 6. else np.nan))
         if not len(pixels):
             # The divided entrance road has two white edges around our lane.
             left_edge = thin[(thin > 0) & (thin < 3.6)]

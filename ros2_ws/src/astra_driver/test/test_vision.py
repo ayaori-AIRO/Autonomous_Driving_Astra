@@ -205,3 +205,48 @@ def test_downhill_keeps_inner_painted_pair_while_approaching_right_kerb(pitch):
     # Loss of the right stripe must not yield a pair across the sidewalk.
     frame[abs(y+.3) < .05] = (88, 90, 100)
     assert measure(frame, pitch)[5:] == (None, None)
+
+
+def test_missing_yellow_follows_continuous_right_paint_past_a_side_road():
+    import numpy as np
+    from astra_driver.controller import CourseController
+    from astra_driver.vision import LaneGap
+
+    row, col = np.indices((480, 640))
+    tilt = np.deg2rad(5)
+    ray = (row-240)/320
+    depth = 1.2/np.maximum(.01, np.sin(tilt)+ray*np.cos(tilt))
+    forward = 1.4 + depth*(np.cos(tilt)-ray*np.sin(tilt))
+    lateral = (320-col)/320*depth
+    right = -1.1 + .06*(forward-4.)
+    frame = np.full((480, 640, 3), (80, 83, 90), np.uint8)
+    frame[abs(lateral-right) < .06] = 255
+    yellow = abs(lateral-right-2.2) < .06
+    frame[yellow] = (255, 210, 0)
+    c = CourseController()
+    c.heading, c.progress = 0., 120.
+    def observe():
+        g = LaneGap()
+        c.lane, _, _, _, _, c.visual_angle, width = measure(frame, gap=g)
+        c.observe_turn(frame, width, gap=g)
+        return c.drive()
+
+    observe()
+    frame[yellow] = (80, 83, 90)
+    frame[(forward > 4.) & (forward < 6.) & (abs(lateral-2.9) < .07)] = 255
+    speed, steer = observe()
+    assert c.gap_active and speed > 0 and abs(steer) < .05
+
+
+def test_opposite_edge_guides_only_after_its_offset_has_been_measured():
+    import numpy as np
+    from astra_driver.vision import LaneGap
+
+    gap = LaneGap()
+    for x in np.arange(8., 4., -.2):
+        gap.opposite_stripe.append((x, 3.2 + .03*x, np.nan))
+    assert gap.opposite_lane(None) == (None, None)
+    _, centres = gap.opposite_lane(3.2)
+    assert np.allclose(centres[:, 1], .03*centres[:, 0])
+    gap.opposite_stripe[5] = (7., 4.4, np.nan)
+    assert gap.opposite_lane(3.2) == (None, None)
