@@ -34,4 +34,18 @@ if [[ "$MANAGED_PID" =~ ^[0-9]+$ && "$MANAGED_PID" != 0 && "$MANAGED_PID" != "$$
     systemctl --user stop avsim-erica.service
 fi
 "$ROOT/scripts/ensure-ros.sh"
+
+# A driver update can leave the running kernel module one version behind GLX.
+# Use the matching per-user copy for this player until both versions agree.
+if [[ -r /sys/module/nvidia/version ]]; then
+    kernel_version=$(</sys/module/nvidia/version)
+    system_glx=/usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+    cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/avsim/nvidia-gl/$kernel_version"
+    if [[ -e "$system_glx" && -e "$cache_dir/libGLX_nvidia.so.$kernel_version" &&
+          ! "$system_glx" -ef "${system_glx%/*}/libGLX_nvidia.so.$kernel_version" ]]; then
+        export LD_LIBRARY_PATH="$cache_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export __GLX_VENDOR_LIBRARY_NAME=nvidia
+        echo "Unity 그래픽 라이브러리: NVIDIA $kernel_version (사용자 캐시)"
+    fi
+fi
 exec "${COMMAND[@]}"
