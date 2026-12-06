@@ -107,7 +107,7 @@ def test_right_turn_approach_and_exit_follow_the_visible_lane():
     c.heading = 0.
     c.progress = TURNS[0][0] - .5
     c.lane, c.visual_angle = -.3, -.09
-    assert c.drive() == (2.4, -.09)
+    assert c.drive() == (2.8, -.09)
 
     frame = np.zeros((240, 320, 3), np.uint8)
     c.progress = TURNS[0][0]
@@ -116,7 +116,7 @@ def test_right_turn_approach_and_exit_follow_the_visible_lane():
     c.heading = -np.pi/2
     c.lane, c.visual_angle = -.7, -.15
     c.observe_turn(frame)
-    assert c.turn_active and c.drive() == (2.4, -.15)
+    assert c.turn_active and c.drive() == (2.8, -.15)
 
 
 def test_right_turn_corner_clearance_to_painted_exit():

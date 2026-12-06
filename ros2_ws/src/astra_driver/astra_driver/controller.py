@@ -7,6 +7,10 @@ from . import course
 from .turn import TurnView, wrap
 
 
+CRUISE_SPEED = 8.0
+TURN_SPEED = 2.8
+
+
 class CourseController:
     def __init__(self):
         self.reset()
@@ -182,19 +186,19 @@ class CourseController:
             return 0., 0.
         if self.turn_active:
             angle = self.turn_angle
-            speed = 2.4
+            speed = TURN_SPEED
         elif self.at_divided_crossing():
-            angle, speed = self.divided_angle, 2.6
+            angle, speed = self.divided_angle, 3.0
             if overlay is not None:
                 overlay.selected = overlay.divided_centres
         elif self.gap_active:
-            angle, speed = self.gap_angle, 2.6
+            angle, speed = self.gap_angle, 3.0
         elif self.progress <= self.straight_until and self.approach_heading is not None:
             normal = np.array([-sin(self.approach_heading), cos(self.approach_heading)])
             lateral = (self.local_position - self.approach_position) @ normal
             error = wrap(self.approach_heading - self.heading)
             angle = float(np.clip(.85*error - .16*lateral, -.25, .25))
-            speed = 3.
+            speed = 3.5
         else:
             angle = self.visual_angle
             if overlay is not None and angle is not None:
@@ -207,12 +211,11 @@ class CourseController:
                 angle = self.turn_view.choose(0., None, overlay)
                 speed = 2.
             else:
-                speed = 6./(1 + 3*abs(angle))
+                speed = CRUISE_SPEED/(1 + 4*abs(angle))
         if angle is None:
             return 0., 0.
         if not self.turn_active and self.turn_index < len(course.TURNS):
-            distance, direction = course.TURNS[self.turn_index]
-            if direction == 'right':
-                # Arrive at the opening at turn speed even after a green light.
-                speed = min(speed, 2.4 + .35*max(0., distance - self.progress - 2.))
+            distance, _ = course.TURNS[self.turn_index]
+            # The motor takes several metres to slow down before either turn.
+            speed = min(speed, TURN_SPEED + .3*max(0., distance - self.progress - 2.))
         return float(self.signal_speed(min(speed, max(.6, .4*remaining)))), float(angle)

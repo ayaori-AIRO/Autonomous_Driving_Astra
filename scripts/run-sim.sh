@@ -48,4 +48,15 @@ if [[ -r /sys/module/nvidia/version ]]; then
         echo "Unity 그래픽 라이브러리: NVIDIA $kernel_version (사용자 캐시)"
     fi
 fi
+# On laptops, rendering the spectator window at the monitor refresh rate can
+# exhaust the sustained CPU power budget. Limit only this graphical player.
+limiter_dir="${XDG_DATA_HOME:-$HOME/.local/share}/avsim/mangohud-0.7.2"
+if ! $HEADLESS && [[ "${AVSIM_DISPLAY_FPS:-30}" != 0 &&
+      -r "$limiter_dir/libMangoHud_dlsym.so" && -r "$limiter_dir/libMangoHud_opengl.so" ]]; then
+    COMMAND+=(-job-worker-count 2)
+    export MANGOHUD=1 MANGOHUD_CONFIG="no_display,fps_limit=${AVSIM_DISPLAY_FPS:-30}"
+    export LD_PRELOAD="$limiter_dir/libMangoHud_dlsym.so:$limiter_dir/libMangoHud_opengl.so${LD_PRELOAD:+:$LD_PRELOAD}"
+    export __GL_YIELD=USLEEP
+    echo "Unity 렌더링 제한: ${AVSIM_DISPLAY_FPS:-30} FPS"
+fi
 exec "${COMMAND[@]}"

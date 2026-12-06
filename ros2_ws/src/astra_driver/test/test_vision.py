@@ -126,7 +126,7 @@ def test_gap_connects_to_offset_lane_and_releases_on_reacquisition(left_colour, 
 
     overlay = LaneOverlay()
     speed, steer = observe(image, overlay)
-    assert c.gap_active and 0 < speed <= 2.6
+    assert c.gap_active and speed == 3.0
     path = overlay.entry_path
     assert path is not None and path[-1, 0] > 7.5
     assert abs(path[-1, 1]-shift) < .4

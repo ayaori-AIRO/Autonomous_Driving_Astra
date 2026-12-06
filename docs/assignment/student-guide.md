@@ -80,6 +80,10 @@ ros2 launch astra_driver drive.launch.py
 | `./scripts/run-sim.sh --result /tmp/run.json` | 판이 끝나면 결과 파일을 이 경로에 씀 |
 | `./scripts/run-sim.sh --headless` | 창 없이 실행 (모니터가 없을 때, GPU는 필요) |
 
+노트북에서 Unity 렌더링 부하를 줄이려면 MangoHud 0.7.2 Linux 배포본의 64비트 OpenGL 라이브러리
+`libMangoHud_dlsym.so`와 `libMangoHud_opengl.so`를 `${XDG_DATA_HOME:-$HOME/.local/share}/avsim/mangohud-0.7.2/`에 둡니다.
+이 설정이 있는 PC에서는 일반 실행 시 창이 기본 30 FPS로 동작합니다. `AVSIM_DISPLAY_FPS=0 ./scripts/run-sim.sh --no-scenario`로 제한을 해제할 수 있습니다.
+
 - **리셋:** `ros2 service call /reset_simulation std_srvs/srv/Trigger`로 차를 출발 지점으로 되돌립니다. 판이 새 시드로 다시 만들어지고(`--seed`로 실행했다면 같은 판), `/odom`도 원점으로 돌아갑니다.
 - **시드 확인:** 판이 만들어질 때마다 시드가 플레이어 로그에 찍힙니다. 리셋할 때마다 새로 찍히므로 **마지막 줄**이 지금 판입니다. 결과 파일에도 시드가 들어 있습니다.
   ```bash

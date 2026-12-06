@@ -48,7 +48,7 @@ def test_wait_for_green_even_if_red_disappears():
     c = CourseController()
     c.visual_angle = .03
     c.line = 4.
-    for c.light, speed in [('red', 0.), (None, 0.), ('green', 6./1.09)]:
+    for c.light, speed in [('red', 0.), (None, 0.), ('green', 8./1.12)]:
         assert c.drive()[0] == pytest.approx(speed)
 
 
@@ -66,7 +66,7 @@ def test_second_signal_targets_the_offset_lane_to_the_right_of_the_median():
         view.grid[:] = np.where(road, 1, -1)
         c.divided_angle = view.divided_lane_angle()
         speed, angle = c.drive()
-        assert speed > 0 and angle is not None
+        assert speed == 3.0 and angle is not None
         assert abs(angle) < .02 if not expected_sign else expected_sign*angle > .03
     view.grid.fill(-1)
     c.divided_angle = view.divided_lane_angle()
