@@ -221,14 +221,21 @@ class TurnView:
             along = pts @ tangent
             across = pts @ normal
             length = np.ptp(along)
-            if length < 2.2 or np.ptp(across) > .65 + .16*length:
+            if length < 2.2:
                 continue
             if np.max(along) < 3:
                 continue
             # Use the observed line's angle as well as its lateral placement.
             slope, intercept = np.polyfit(along, across, 1)
-            if abs(slope) > .33:
+            # Oblique exits can differ from the nominal turn by over 30 degrees.
+            # Measure stripe thickness perpendicular to its fitted direction.
+            residuals = across - slope*along
+            thickness = np.ptp(residuals) / np.hypot(1., slope)
+            if abs(slope) > .84 or thickness > .95:
                 continue
+            # At distance the two yellow stripes can form one contour.
+            if thickness > .45:
+                intercept = np.quantile(residuals, .15)
             lines.append((length, slope, intercept, along.min(), along.max()))
         if not lines:
             return None
@@ -245,7 +252,8 @@ class TurnView:
                 midpoint = overlap.mean()
                 if other_slope*midpoint + other_intercept < slope*midpoint + intercept:
                     slope, intercept = other_slope, other_intercept
-        return normal - slope*tangent, intercept - self.half_width
+        scale = np.hypot(1., slope)
+        return (normal - slope*tangent)/scale, intercept/scale - self.half_width
 
     def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False):
         """Score short trajectories using camera clearance and the requested exit bearing."""
@@ -257,13 +265,19 @@ class TurnView:
         # A thin transverse paint/shadow gap is not a pavement island.
         road = cv2.morphologyEx(road, cv2.MORPH_CLOSE, np.ones((3,3), np.uint8))
         clearance = cv2.distanceTransform(road, cv2.DIST_L2, 3) * CELL
+        exit_line = self.exit_centre(remaining)
+        if exit_line is not None:
+            normal, offset = exit_line
+            paint_bearing = np.arctan2(-normal[0], normal[1])
+            if abs(wrap(paint_bearing - remaining)) > .20:
+                remaining = paint_bearing
         angles = np.linspace(-.58,.58,31)
         curvature = np.tan(angles[:,None]) / 2.5
         travel = np.arange(1., 10., .4)
         arc = np.broadcast_to(travel,(len(angles),len(travel))).copy()
         aligned = curvature[:,0]*remaining > 1e-4
         arc[aligned] = np.minimum(arc[aligned], (remaining / curvature[aligned]))
-        if right_turn and abs(remaining) < .6:
+        if abs(remaining) < .6 and (right_turn or exit_line is not None):
             # Allow a lateral correction on the exit even after reaching its
             # bearing. A steering command needs a real arc before straightening.
             arc = np.minimum(travel, np.maximum(arc, 3.))
@@ -274,10 +288,8 @@ class TurnView:
         # recently observed corridor. Immediately under the vehicle is blind.
         worst = np.full_like(x, 3.)
         evidence = np.zeros_like(x)
-        exit_line = self.exit_centre(remaining)
         line_margin = np.full_like(x, np.inf)
-        if right_turn and exit_line is not None:
-            normal, offset = exit_line
+        if exit_line is not None:
             tangent = np.array([normal[1], -normal[0]])
             painted = self.yellow.astype(bool) & (abs(X*normal[0] + Y*normal[1]
                                                      - offset - self.half_width) < .25)
@@ -318,18 +330,21 @@ class TurnView:
             score -= 8*abs(angles-lane_angle)
         acceptable &= np.mean((worst < .10)[:, travel<=5],axis=1) < .55
         if right_turn and remaining < -.55:
-            acceptable &= angles <= .08
+            acceptable &= angles <= 0.
         clear = acceptable & np.all(worst[:,travel<=6] >= .10,axis=1)
         if np.any(clear):
             acceptable = clear
         if along.size:
             # Prefer turns that keep every body corner on our side of the
             # visible exit marking. If already overlapping, favour recovery.
-            near_margin = line_margin[:, travel <= 8.]
-            clear_paint = acceptable & np.all(near_margin >= .32, axis=1)
+            # The first metre of exit paint can be the only part within
+            # view. Check that encounter even at the end of the horizon.
+            # Averaging it with all the unpainted samples hides a wheel strike.
+            paint_margin = np.min(line_margin, axis=1)
+            clear_paint = acceptable & (paint_margin >= .50)
             if clear_paint.any():
                 acceptable = clear_paint
-            score -= 5.*np.maximum(.32-near_margin, 0.).mean(axis=1)
+            score -= 5.*np.maximum(.50-paint_margin, 0.)
         score[~acceptable] = -np.inf
         if not np.any(acceptable):
             return None

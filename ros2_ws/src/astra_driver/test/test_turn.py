@@ -163,3 +163,35 @@ def test_turn_uses_recent_approach_plane_after_paint_disappears():
         c.progress += 12.
         c.observe_turn(frame, gap=LaneGap())
         assert update.call_args.args[1] == 0.
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_oblique_exit_uses_measured_heading_and_metric_lane_offset(sign):
+    view = TurnView()
+    actual = sign * np.deg2rad(58.)
+    tangent = np.array([np.cos(actual), np.sin(actual)])
+    normal = np.array([-tangent[1], tangent[0]])
+    along = X*tangent[0] + Y*tangent[1]
+    across = X*normal[0] + Y*normal[1]
+    view.yellow[:] = (abs(across - 1.2) < .15) & (along > 3.) & (along < 12.)
+    estimated, centre = view.exit_centre(sign * np.pi/2)
+    assert estimated == pytest.approx(normal, abs=.02)
+    assert centre == pytest.approx(1.2 - view.half_width, abs=.12)
+
+
+@pytest.mark.parametrize("turn_index,sign", [(5, 1), (6, -1)])
+def test_oblique_turn_reacquires_paired_exit_borders(turn_index, sign):
+    c = CourseController()
+    c.turn_index = turn_index
+    c.heading = 0.
+    c.progress = TURNS[turn_index][0] + 6.
+    frame = np.zeros((240, 320, 3), np.uint8)
+    c.observe_turn(frame)
+    c.heading = sign*np.deg2rad(45.)
+    c.lane, c.visual_angle = -.7, -.15
+    c.observe_turn(frame)
+    assert c.turn_active and c.drive() == (2.8, -.15)
+    c.lane, c.visual_angle = -.1, -.02
+    for _ in range(4):
+        c.observe_turn(frame)
+    assert not c.turn_active and c.turn_index == turn_index + 1

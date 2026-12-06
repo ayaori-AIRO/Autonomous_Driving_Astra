@@ -69,7 +69,8 @@ class CourseController:
                 self.turn_active = True
                 self.yellow_lane_width = None
                 self.opposite_offset = None
-                self.turn_on_grade = self.progress - self.last_grade_distance < 8.
+                self.turn_on_grade = (self.progress - self.last_grade_distance < 8.
+                                      or abs(self.pitch) > np.deg2rad(3.))
                 self.exit_frames = 0
                 self.entry_heading = self.heading
                 self.turn_sign = 1 if direction == 'left' else -1
@@ -128,11 +129,14 @@ class CourseController:
             return
 
         rotated = wrap(self.heading - self.entry_heading)
-        remaining = wrap(self.turn_sign*pi/2 - rotated)
+        station, _ = course.TURNS[self.turn_index]
+        turn_size = np.deg2rad(course.OBLIQUE_TURN_DEGREES.get(station, 90.))
+        remaining = wrap(self.turn_sign*turn_size - rotated)
         lane_found = (self.turn_sign*rotated > .65 and self.visual_angle is not None
                       and self.lane is not None)
         exit_observed = lane_found and abs(remaining) < .60
-        if self.turn_sign < 0 and exit_observed:
+        follow_exit_borders = self.turn_sign < 0 or turn_size < pi/2
+        if exit_observed and follow_exit_borders:
             # Once facing the receiving lane use its measured two borders.
             # The intersection planner can otherwise keep favouring straight
             # travel on the wide pavement while straddling the centreline.
@@ -144,7 +148,7 @@ class CourseController:
             self.turn_angle = self.turn_view.choose(remaining, self.visual_angle if lane_found else None, overlay,
                                                     right_turn=self.turn_sign < 0)
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
-        if self.turn_sign < 0:
+        if follow_exit_borders:
             aligned = aligned and exit_observed and abs(self.lane) < .25
         self.exit_frames = self.exit_frames + 1 if aligned else 0
         if self.exit_frames >= 4:

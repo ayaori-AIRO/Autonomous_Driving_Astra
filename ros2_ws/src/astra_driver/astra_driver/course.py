@@ -12,6 +12,9 @@ TURNS = (
     (2302.5, 'left'),
     (2807.5, 'right'),
 )
+# Relative heading changes measured with the IMU between the approach and exit
+# lanes. Other maneuvers on this lap are quarter turns.
+OBLIQUE_TURN_DEGREES = {1938.5: 60., 2052.8: 60.}
 FINISH_M = 2863.0
 
 # Approximate stop-line neighbourhoods observed in the same lap.
