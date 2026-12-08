@@ -102,6 +102,17 @@ def test_median_entry_bends_around_near_kerb_before_joining_straight_exit(side):
     assert view.divided_lane_angle(approach_angle=0.) is None
 
 
+def test_inside_median_tracks_own_lane_with_only_part_of_opposite_road_visible():
+    centre = .28*X - .3
+    view = observed_view((abs(Y-centre) < 1.6) | (abs(Y-centre-6.5) < 1.6))
+    # The far edge of the opposing carriageway is outside the camera view.
+    view.last_seen[(Y > centre+6.) | (X < 2.)] = -10.
+    assert view.divided_lane_angle() is None
+    assert view.divided_lane_angle(inside_crossing=True) > 0.
+    view.grid[(X > 4) & (X < 5)] = -1
+    assert view.divided_lane_angle(inside_crossing=True) is None
+
+
 def test_right_turn_approach_and_exit_follow_the_visible_lane():
     c = CourseController()
     c.heading = 0.

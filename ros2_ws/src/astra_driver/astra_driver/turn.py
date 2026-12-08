@@ -119,7 +119,7 @@ class TurnView:
         self.grid[visible] = surface[visible]
         self.last_seen[visible] = self.seen_at - self.epoch
 
-    def divided_lane_angle(self, overlay=None, approach_angle=None):
+    def divided_lane_angle(self, overlay=None, approach_angle=None, *, inside_crossing=False):
         """Target the roadway between the median's right edge and the outer kerb."""
         if monotonic() - self.seen_at > .5:
             return None
@@ -152,6 +152,43 @@ class TurnView:
                 if overlay is not None:
                     overlay.divided_centres = centres
                 return self.entry_angle(slope, intercept, fresh, overlay, exit_start=distances.min())
+        if inside_crossing:
+            # Once alongside the median the far edge of the opposite lane
+            # can leave the image. Trace our own bounded strip from near to far.
+            track = []
+            opposite_rows = 0
+            for forward in range(3, 13):
+                col = ORIGIN[0] + round(forward/CELL)
+                strip = np.where(fresh[:, col], self.grid[:, col], 0)
+                runs = np.flatnonzero(np.diff(np.r_[False, strip > 0, False])).reshape(-1, 2)
+                matches = []
+                for index, (lo, hi) in enumerate(runs):
+                    centre = ((lo+hi-1)/2 - ORIGIN[1])*CELL
+                    if not (0 < lo and hi < ROWS and strip[lo-1] < 0 and strip[hi] < 0
+                            and 1.9 <= (hi-lo)*CELL <= 4.6):
+                        continue
+                    if track:
+                        if abs(centre-track[-1][1]) > .65:
+                            continue
+                    elif not lo <= ORIGIN[1] < hi:
+                        continue
+                    matches.append((centre, index, hi))
+                if len(matches) != 1:
+                    break
+                centre, index, hi = matches[0]
+                track.append((forward, centre))
+                if index + 1 < len(runs):
+                    left, end = runs[index + 1]
+                    if (.45 <= (left-hi)*CELL <= 5. and (end-left)*CELL >= .6
+                            and np.all(strip[hi:left] < 0)):
+                        opposite_rows += 1
+            if len(track) >= 6 and opposite_rows >= 2:
+                distances, offsets = np.asarray(track).T
+                slope, intercept = np.polyfit(distances, offsets, 1)
+                if abs(slope) <= .45 and np.max(abs(offsets-slope*distances-intercept)) <= .45:
+                    if overlay is not None:
+                        overlay.divided_centres = track
+                    return self.entry_angle(slope, intercept, fresh, overlay, exit_start=distances[0])
         if approach_angle is not None:
             return self.entry_angle(np.tan(approach_angle), 0., fresh, overlay)
         return None

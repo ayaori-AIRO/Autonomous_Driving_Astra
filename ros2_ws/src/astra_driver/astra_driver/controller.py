@@ -88,7 +88,8 @@ class CourseController:
             approach = self.visual_angle
             if self.progress < course.SIGNAL_METRES[1] + 8 and approach is None:
                 approach = wrap(self.approach_heading-self.heading) if self.approach_heading is not None else 0.
-            self.divided_angle = self.turn_view.divided_lane_angle(overlay, approach)
+            self.divided_angle = self.turn_view.divided_lane_angle(
+                overlay, approach, inside_crossing=self.progress >= course.SIGNAL_METRES[1] + 8.)
         elif not self.turn_active and gap is not None:
             recent = self.progress - self.last_yellow_m < 40.
             measured, centres = gap.through_lane(self.yellow_lane_width if recent else None)
