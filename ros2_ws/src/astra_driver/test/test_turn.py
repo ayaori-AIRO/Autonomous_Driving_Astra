@@ -154,6 +154,18 @@ def test_fourth_turn_can_start_while_third_still_waits_for_nearer_pavement():
     assert view.corner_open and angle < -.12
 
 
+def test_fifth_stop_line_waits_until_the_right_side_opens():
+    from unittest.mock import patch
+
+    c = CourseController()
+    c.turn_index = 3
+    c.progress, c.heading = TURNS[3][0], 0.
+    with patch.object(c.turn_view, 'choose', return_value=0.) as choose:
+        c.observe_turn(np.zeros((240, 320, 3), np.uint8))
+    assert c.turn_active
+    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=True, opening_lead=0.)
+
+
 def test_right_turn_corner_clearance_to_painted_exit():
     view = observed_view(np.ones_like(X, dtype=bool))
     bearing = -.8
