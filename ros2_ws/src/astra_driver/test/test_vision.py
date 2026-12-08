@@ -207,6 +207,24 @@ def test_downhill_keeps_inner_painted_pair_while_approaching_right_kerb(pitch):
     assert measure(frame, pitch)[5:] == (None, None)
 
 
+def test_two_continuous_close_borders_keep_straight_lane_centred():
+    import numpy as np
+
+    row, col = np.indices((480, 640))
+    tilt = np.deg2rad(5.)
+    down = np.sin(tilt) + (row-240)/320 * np.cos(tilt)
+    lateral = (320-col)/320 * 1.2/np.maximum(.01, down)
+    frame = np.full((480, 640, 3), (88, 90, 100), np.uint8)
+    frame[abs(lateral-1.) < .05] = (255, 220, 0)
+    frame[abs(lateral+1.) < .05] = 255
+    lane, _, _, _, _, angle, width = measure(frame)
+    assert abs(lane) < .02 and abs(angle) < .02
+    assert width == pytest.approx(2., abs=.04)
+    # A white line across sidewalk does not corroborate a narrow lane.
+    frame[(lateral > -.8) & (lateral < -.2)] = (220, 205, 190)
+    assert measure(frame)[5] is None
+
+
 def test_missing_yellow_follows_continuous_right_paint_past_a_side_road():
     import numpy as np
     from astra_driver.controller import CourseController

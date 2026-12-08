@@ -146,6 +146,7 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
     distant_offsets = []
     paired = []
     road_plane_pairs = []
+    narrow_pairs = []
     grade_corrected_rows = 0
     stop_bar = None
     mount_tilt = np.deg2rad(5)
@@ -267,15 +268,22 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
             inside = slice(inner[-1] + inset, right_col - inset)
             road = asphalt is None or (right_col-inner[-1] > 2*inset
                                        and asphalt[row, inside].mean() >= .85)
-            if not (valid_width and road):
-                right_mark = None
-            elif 2.1 < local_span < 4.6:
+            # A bank or a change of grade can compress the projected width
+            # just below 2.1 m in every row. Retain these observations only
+            # for a complete two-border fit, never as a single-row estimate.
+            if road and 1.85 < local_span < 4.6:
                 scale = local_span/span
                 local_forward = 1.4 + depth*scale*(np.cos(mount_tilt) - ray*np.sin(mount_tilt))
                 if 3. < local_forward < 9.:
-                    road_plane_pairs.append((local_forward, centreline*scale, right_mark*scale))
-                    if span <= 2.1:
-                        grade_corrected_rows += 1
+                    pair = (local_forward, centreline*scale, right_mark*scale)
+                    if local_span <= 2.1:
+                        narrow_pairs.append(pair)
+                    else:
+                        road_plane_pairs.append(pair)
+                        if span <= 2.1:
+                            grade_corrected_rows += 1
+            if not (valid_width and road):
+                right_mark = None
         if right_mark is None:
             offset = centreline - 1.65
         else:
@@ -316,6 +324,17 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
             lane = float(np.median(((left+right)/2)[x < 6.5]))
             angle = road_angle
             width = float(np.median(left-right))
+    if angle is None and len(narrow_pairs) >= 4:
+        borders = sorted(road_plane_pairs + narrow_pairs)
+        road_angle = lane_steering(borders)
+        if road_angle is not None:
+            x, left, right = np.asarray(borders).T
+            lane = float(np.median(((left+right)/2)[x < 6.5]))
+            angle = road_angle
+            width = float(np.median(left-right))
+            if overlay is not None:
+                overlay.lane_centres = [(d, (l+r)/2) for d, l, r in borders]
+                overlay.local_turn_plane = True
     return lane, stop_bar, angle, width
 
 
