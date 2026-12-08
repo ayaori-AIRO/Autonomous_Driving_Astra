@@ -72,6 +72,7 @@ class CourseController:
                 self.turn_on_grade = (self.progress - self.last_grade_distance < 8.
                                       or abs(self.pitch) > np.deg2rad(3.))
                 self.exit_frames = 0
+                self.turn_view.corner_open = False
                 self.entry_heading = self.heading
                 self.turn_sign = 1 if direction == 'left' else -1
 
@@ -147,7 +148,8 @@ class CourseController:
             if lane_found and self.turn_sign > 0:
                 remaining = float(np.clip(remaining, -.35, .35))
             self.turn_angle = self.turn_view.choose(remaining, self.visual_angle if lane_found else None, overlay,
-                                                    right_turn=self.turn_sign < 0)
+                                                    right_turn=self.turn_sign < 0,
+                                                    wait_for_opening=self.turn_index == 0)
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
         if follow_exit_borders:
             aligned = aligned and exit_observed and abs(self.lane) < .25

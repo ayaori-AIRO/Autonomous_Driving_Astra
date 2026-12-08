@@ -130,6 +130,21 @@ def test_right_turn_approach_and_exit_follow_the_visible_lane():
     assert c.turn_active and c.drive() == (2.8, -.15)
 
 
+def test_right_turn_waits_for_observed_road_beside_front_axle():
+    view = observed_view(np.ones_like(X, dtype=bool))
+    beside = (X < 2.2) & (Y < -1.7)
+    view.grid[beside] = -1
+    assert abs(view.choose(-np.pi/2, None, right_turn=True, wait_for_opening=True)) <= .12
+    assert not view.corner_open
+    view.grid[beside] = 1
+    view.last_seen[beside] = -10.
+    view.choose(-np.pi/2, None, right_turn=True, wait_for_opening=True)
+    assert not view.corner_open
+    view.last_seen[beside] = monotonic() - view.epoch
+    assert view.choose(-np.pi/2, None, right_turn=True, wait_for_opening=True) < -.12
+    assert view.corner_open
+
+
 def test_right_turn_corner_clearance_to_painted_exit():
     view = observed_view(np.ones_like(X, dtype=bool))
     bearing = -.8
