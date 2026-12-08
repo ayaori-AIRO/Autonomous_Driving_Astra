@@ -293,7 +293,7 @@ class TurnView:
         scale = np.hypot(1., slope)
         return (normal - slope*tangent)/scale, intercept/scale - self.half_width
 
-    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False):
+    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False, opening_lead=0.):
         """Score short trajectories using camera clearance and the requested exit bearing."""
         if (monotonic() - self.seen_at > 1. or self.pose is None or
                 np.linalg.norm(self.pose[:2] - self.seen_position) > 2.):
@@ -373,7 +373,8 @@ class TurnView:
             # Follow a patch of road seen ahead on the right until it passes
             # alongside the front axle. A distant opening alone is too early:
             # the inside rear wheel follows a tighter arc than the front wheel.
-            patch = (X >= .65) & (X <= 2.1) & (Y >= -3.) & (Y <= -1.8)
+            patch = ((X >= .65 + opening_lead) & (X <= 2.1 + opening_lead)
+                     & (Y >= -3.) & (Y <= -1.8))
             recent = self.last_seen[patch] > monotonic() - self.epoch - 3.
             if np.mean(recent & (self.grid[patch] == 1)) >= .8:
                 self.corner_open = True

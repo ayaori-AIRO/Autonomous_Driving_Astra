@@ -145,6 +145,15 @@ def test_right_turn_waits_for_observed_road_beside_front_axle():
     assert view.corner_open
 
 
+def test_fourth_turn_can_start_while_third_still_waits_for_nearer_pavement():
+    view = observed_view(np.ones_like(X, dtype=bool))
+    view.grid[(X <= 1.45) & (Y < -1.7)] = -1
+    view.choose(-np.pi/2, None, right_turn=True, wait_for_opening=True)
+    assert not view.corner_open
+    angle = view.choose(-np.pi/2, None, right_turn=True, wait_for_opening=True, opening_lead=.8)
+    assert view.corner_open and angle < -.12
+
+
 def test_right_turn_corner_clearance_to_painted_exit():
     view = observed_view(np.ones_like(X, dtype=bool))
     bearing = -.8

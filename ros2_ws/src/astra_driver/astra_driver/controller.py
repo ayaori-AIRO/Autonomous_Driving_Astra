@@ -149,7 +149,8 @@ class CourseController:
                 remaining = float(np.clip(remaining, -.35, .35))
             self.turn_angle = self.turn_view.choose(remaining, self.visual_angle if lane_found else None, overlay,
                                                     right_turn=self.turn_sign < 0,
-                                                    wait_for_opening=self.turn_index == 0)
+                                                    wait_for_opening=self.turn_index in (0, 2),
+                                                    opening_lead=.8 if self.turn_index == 2 else 0.)
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
         if follow_exit_borders:
             aligned = aligned and exit_observed and abs(self.lane) < .25
