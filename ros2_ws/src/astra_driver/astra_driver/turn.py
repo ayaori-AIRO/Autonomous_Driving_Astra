@@ -246,6 +246,25 @@ class TurnView:
         self.last_angle = float(ENTRY_FIRST[best])
         return self.last_angle
 
+    def approach_paint_end(self):
+        """Forward distance to the visible end of our longitudinal yellow line."""
+        count, labels = cv2.connectedComponents(self.yellow)
+        ends = []
+        for label in range(1, count):
+            x, y = X[labels == label], Y[labels == label]
+            if (x.min() > 4.5 or not 3. < x.max() < 12. or np.ptp(x) < .8
+                    or y.min() < .15 or y.max() > 3. or np.ptp(y) > .75):
+                continue
+            if abs(np.polyfit(x, y, 1)[0]) > .3:
+                continue
+            # A stripe disappearing behind another object is not an opening.
+            beyond = ((X > x.max()) & (X < x.max()+1.)
+                      & (abs(Y-np.median(y)) < .3))
+            fresh = self.last_seen[beyond] > monotonic() - self.epoch - .5
+            if np.mean(fresh & (self.grid[beyond] == 1)) >= .8:
+                ends.append(x.max())
+        return max(ends, default=None)
+
     def exit_centre(self, bearing):
         """Find a painted centreline parallel to the intended exit, in camera coordinates."""
         contours, _ = cv2.findContours(self.yellow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -293,7 +312,29 @@ class TurnView:
         scale = np.hypot(1., slope)
         return (normal - slope*tangent)/scale, intercept/scale - self.half_width
 
-    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False, opening_lead=0.):
+    def far_exit_lane(self, bearing, known):
+        """Estimate the receiving lane from the far kerb of the left-hand T junction."""
+        tangent = np.array([np.cos(bearing), np.sin(bearing)])
+        normal = np.array([-tangent[1], tangent[0]])
+        # Cast parallel rays across the receiving road. Require asphalt before
+        # the lip and continuous non-road beyond it on several adjacent rays.
+        distances = np.arange(-3., 18., CELL)
+        edges = []
+        for station in (0., 1., 2., 3., 4.):
+            x, y = station*tangent[:, None] - normal[:, None]*distances
+            col, row = np.rint(x/CELL + ORIGIN[0]).astype(int), np.rint(y/CELL + ORIGIN[1]).astype(int)
+            inside = (col >= 0) & (col < COLS) & (row >= 0) & (row < ROWS)
+            col, row = col.clip(0, COLS-1), row.clip(0, ROWS-1)
+            surface = np.where(inside & known[row, col], self.grid[row, col], 0)
+            for i in np.flatnonzero((surface[1:] < 0) & (surface[:-1] > 0)) + 1:
+                if i >= 7 and i+4 <= len(surface) and np.all(surface[i-7:i] > 0) and np.all(surface[i:i+4] < 0):
+                    edges.append(distances[i])
+                    break
+        if len(edges) >= 3 and np.ptp(edges) < 1.2:
+            return normal, self.half_width - np.median(edges)
+        return None
+
+    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False, opening_lead=0., approach_angle=None, first_left=False):
         """Score short trajectories using camera clearance and the requested exit bearing."""
         if (monotonic() - self.seen_at > 1. or self.pose is None or
                 np.linalg.norm(self.pose[:2] - self.seen_position) > 2.):
@@ -303,12 +344,15 @@ class TurnView:
         # A thin transverse paint/shadow gap is not a pavement island.
         road = cv2.morphologyEx(road, cv2.MORPH_CLOSE, np.ones((3,3), np.uint8))
         clearance = cv2.distanceTransform(road, cv2.DIST_L2, 3) * CELL
-        exit_line = self.exit_centre(remaining)
+        exit_line = self.exit_centre(remaining) if approach_angle is None else None
         if exit_line is not None:
             normal, offset = exit_line
             paint_bearing = np.arctan2(-normal[0], normal[1])
             if abs(wrap(paint_bearing - remaining)) > .20:
                 remaining = paint_bearing
+        exit_target = exit_line
+        if first_left and exit_target is None and remaining > .5:
+            exit_target = self.far_exit_lane(remaining, known)
         angles = np.linspace(-.58,.58,31)
         curvature = np.tan(angles[:,None]) / 2.5
         travel = np.arange(1., 10., .4)
@@ -364,9 +408,24 @@ class TurnView:
             # Far paint can be visible across an intersection before near-field
             # lane pairs appear. Reward merging on the correct side of it.
             score -= 1.4 * np.mean(np.minimum(centre_error[:,travel>6], 8.),axis=1)
+        if first_left and exit_target is not None and remaining > .45:
+            # Match the arc to the receiving lane. While it is still far
+            # ahead, cross straight before bending into the outbound lane.
+            n, offset = exit_target
+            distance = -1.25*n[0] - offset
+            bearing = np.arctan2(-n[0], n[1])
+            sweep = 1. - np.cos(bearing)
+            # Leave room for the outside front corner as the wheels turn in.
+            distance -= .65*sweep
+            target = (0. if distance > 7.5*sweep + .5 else
+                      np.arctan2(2.5*sweep, max(distance, .2)))
+            score -= 15.*abs(angles-target)
         if abs(remaining) < .50 and lane_angle is not None:
             score -= 8*abs(angles-lane_angle)
         acceptable &= np.mean((worst < .10)[:, travel<=5],axis=1) < .55
+        if approach_angle is not None:
+            acceptable &= abs(angles - approach_angle) <= .06
+            score -= 8*abs(angles - approach_angle)
         if right_turn and remaining < -.55:
             acceptable &= angles <= 0.
         if wait_for_opening and not self.corner_open:

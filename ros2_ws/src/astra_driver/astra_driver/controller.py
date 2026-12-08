@@ -25,6 +25,7 @@ class CourseController:
         self.turn_active = self.wait = self.done = False
         self.last_grade_distance = -np.inf
         self.turn_on_grade = False
+        self.approach_paint_end_m = -np.inf
         self.turn_angle = self.visual_angle = None
         self.lane = self.line = self.light = None
         self.crossed_until = self.straight_until = -1.
@@ -81,6 +82,12 @@ class CourseController:
         # opening shrinks downhill and the planner keeps selecting straight.
         local_turn = self.turn_active and self.turn_on_grade
         self.turn_view.update(rgb, 0. if local_turn else self.pitch, self.local_position, self.heading)
+        first_left = self.turn_index == 1
+        if (first_left and abs(self.progress - course.TURNS[1][0]) <= 12.
+                and (not self.turn_active or abs(wrap(self.heading-self.entry_heading)) < .15)):
+            end = self.turn_view.approach_paint_end()
+            if end is not None:
+                self.approach_paint_end_m = self.progress + end
         if local_turn and overlay is not None:
             overlay.candidates.clear()
             overlay.local_turn_plane = True
@@ -137,18 +144,23 @@ class CourseController:
         lane_found = (self.turn_sign*rotated > .65 and self.visual_angle is not None
                       and self.lane is not None)
         exit_observed = lane_found and abs(remaining) < .60
-        follow_exit_borders = self.turn_sign < 0 or turn_size < pi/2
-        if exit_observed and follow_exit_borders:
+        follow_exit_borders = first_left or self.turn_sign < 0 or turn_size < pi/2
+        if first_left and self.progress < self.approach_paint_end_m + 1.25:
+            # Keep our lane until the rear axle clears the measured paint tip.
+            approach = self.visual_angle if self.visual_angle is not None else -rotated
+            self.turn_angle = self.turn_view.choose(0., None, overlay,
+                                                    approach_angle=float(np.clip(approach, -.1, .1)))
+        elif exit_observed and follow_exit_borders:
             # Once facing the receiving lane use its measured two borders.
             # The intersection planner can otherwise keep favouring straight
             # travel on the wide pavement while straddling the centreline.
             self.turn_angle = self.visual_angle
             self.turn_view.last_angle = self.turn_angle
         else:
-            if lane_found and self.turn_sign > 0:
+            if lane_found and self.turn_sign > 0 and not first_left:
                 remaining = float(np.clip(remaining, -.35, .35))
             self.turn_angle = self.turn_view.choose(remaining, self.visual_angle if lane_found else None, overlay,
-                                                    right_turn=self.turn_sign < 0,
+                                                    right_turn=self.turn_sign < 0, first_left=first_left,
                                                     wait_for_opening=self.turn_index in (0, 2, 3),
                                                     opening_lead=.8 if self.turn_index == 2 else 0.)
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65

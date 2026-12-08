@@ -163,7 +163,31 @@ def test_fifth_stop_line_waits_until_the_right_side_opens():
     with patch.object(c.turn_view, 'choose', return_value=0.) as choose:
         c.observe_turn(np.zeros((240, 320, 3), np.uint8))
     assert c.turn_active
-    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=True, opening_lead=0.)
+    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=True, opening_lead=0., first_left=False)
+
+
+def test_first_left_tracks_longitudinal_paint_tip_past_camera_blind_spot():
+    from unittest.mock import patch
+
+    c = CourseController()
+    c.turn_index = 1
+    c.progress, c.heading = TURNS[1][0], 0.
+    view = observed_view(np.ones_like(X, dtype=bool))
+    c.turn_view = view
+    view.yellow[(X > 3) & (X <= 6.) & (abs(Y-1.1) < .1)] = 1
+    view.yellow[(Y > 1.) & (Y < 4.) & (abs(X-8.) < .1)] = 1
+    frame = np.zeros((240, 320, 3), np.uint8)
+    c.progress += 6.
+    with patch.object(view, 'update'), patch.object(view, 'choose', wraps=view.choose) as choose:
+        c.observe_turn(frame)
+        assert c.turn_active and abs(c.approach_paint_end_m-c.progress-6.) < .2
+        view.yellow.fill(0)
+        c.progress = c.approach_paint_end_m + .5
+        c.observe_turn(frame)
+        assert choose.call_args.kwargs['approach_angle'] == 0.
+        c.progress += 1.
+        c.observe_turn(frame)
+        assert 'approach_angle' not in choose.call_args.kwargs
 
 
 def test_right_turn_corner_clearance_to_painted_exit():
@@ -242,3 +266,21 @@ def test_oblique_turn_reacquires_paired_exit_borders(turn_index, sign):
     for _ in range(4):
         c.observe_turn(frame)
     assert not c.turn_active and c.turn_index == turn_index + 1
+
+
+def test_left_t_junction_uses_far_kerb_only_with_visible_road_edge():
+    view = TurnView()
+    view.grid[:] = np.where(X < 10., 1, -1)
+    known = np.ones_like(view.grid, dtype=bool)
+    normal, centre = view.far_exit_lane(np.pi/2, known)
+    assert normal == pytest.approx([-1., 0.])
+    assert centre == pytest.approx(view.half_width-10., abs=.2)
+    known[X > 10.] = False
+    assert view.far_exit_lane(np.pi/2, known) is None
+
+
+def test_first_left_crosses_toward_receiving_lane_before_bending():
+    far = observed_view(X < 14.)
+    near = observed_view(X < 7.)
+    assert abs(far.choose(np.pi/2, None, first_left=True)) < .08
+    assert near.choose(np.pi/2, None, first_left=True) > .25
