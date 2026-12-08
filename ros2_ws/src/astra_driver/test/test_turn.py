@@ -163,15 +163,16 @@ def test_fifth_stop_line_waits_until_the_right_side_opens():
     with patch.object(c.turn_view, 'choose', return_value=0.) as choose:
         c.observe_turn(np.zeros((240, 320, 3), np.uint8))
     assert c.turn_active
-    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=True, opening_lead=0., first_left=False)
+    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=True, opening_lead=0., fit_left_arc=False, use_far_kerb=False)
 
 
-def test_first_left_tracks_longitudinal_paint_tip_past_camera_blind_spot():
+@pytest.mark.parametrize("index", [1, 4])
+def test_left_turn_tracks_longitudinal_paint_tip_past_camera_blind_spot(index):
     from unittest.mock import patch
 
     c = CourseController()
-    c.turn_index = 1
-    c.progress, c.heading = TURNS[1][0], 0.
+    c.turn_index = index
+    c.progress, c.heading = TURNS[index][0], 0.
     view = observed_view(np.ones_like(X, dtype=bool))
     c.turn_view = view
     view.yellow[(X > 3) & (X <= 6.) & (abs(Y-1.1) < .1)] = 1
@@ -250,15 +251,15 @@ def test_oblique_exit_uses_measured_heading_and_metric_lane_offset(sign):
     assert centre == pytest.approx(1.2 - view.half_width, abs=.12)
 
 
-@pytest.mark.parametrize("turn_index,sign", [(5, 1), (6, -1)])
-def test_oblique_turn_reacquires_paired_exit_borders(turn_index, sign):
+@pytest.mark.parametrize("turn_index,heading", [(4, 70.), (5, 45.), (6, -45.)])
+def test_turn_reacquires_paired_exit_borders(turn_index, heading):
     c = CourseController()
     c.turn_index = turn_index
     c.heading = 0.
     c.progress = TURNS[turn_index][0] + 6.
     frame = np.zeros((240, 320, 3), np.uint8)
     c.observe_turn(frame)
-    c.heading = sign*np.deg2rad(45.)
+    c.heading = np.deg2rad(heading)
     c.lane, c.visual_angle = -.7, -.15
     c.observe_turn(frame)
     assert c.turn_active and c.drive() == (2.8, -.15)
@@ -282,5 +283,28 @@ def test_left_t_junction_uses_far_kerb_only_with_visible_road_edge():
 def test_first_left_crosses_toward_receiving_lane_before_bending():
     far = observed_view(X < 14.)
     near = observed_view(X < 7.)
-    assert abs(far.choose(np.pi/2, None, first_left=True)) < .08
-    assert near.choose(np.pi/2, None, first_left=True) > .25
+    assert abs(far.choose(np.pi/2, None, fit_left_arc=True, use_far_kerb=True)) < .08
+    assert near.choose(np.pi/2, None, fit_left_arc=True, use_far_kerb=True) > .25
+
+
+def test_crossroads_left_uses_branch_kerb_with_open_road_ahead():
+    # Through road remains open beyond the junction. Its edge cannot locate
+    # the receiving lane, but the far kerb in the left branch can.
+    view = observed_view((abs(Y) < 3.5) | ((X > 6.) & (X < 13.)))
+    bearing = np.pi/2
+    assert view.far_exit_lane(bearing, np.ones_like(X, bool)) is None
+    angle = view.choose(bearing, None, fit_left_arc=True)
+    assert abs(angle) < .08
+    assert view.crossing_lane_point[0] == pytest.approx(13.-view.half_width, abs=.25)
+
+    # The camera loses that kerb once the car enters the wide asphalt area.
+    view.grid.fill(1)
+    view.pose[0] = 7.
+    view.seen_position = view.pose[:2].copy()
+    assert view.choose(bearing, None, fit_left_arc=True) > .25
+
+
+def test_crossroads_left_holds_heading_before_side_road_opens():
+    view = observed_view(abs(Y) < 2.)
+    assert abs(view.choose(np.pi/2, None, fit_left_arc=True)) < .05
+    assert view.crossing_lane_point is None

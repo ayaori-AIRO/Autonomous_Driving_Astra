@@ -68,6 +68,7 @@ class TurnView:
         self.yellow = np.zeros((ROWS, COLS), np.uint8)
         self.half_width = 1.65
         self.corner_open = False
+        self.crossing_lane_point = None
 
     def update(self, rgb, pitch, position, heading):
         pose = np.r_[position, heading]
@@ -312,15 +313,15 @@ class TurnView:
         scale = np.hypot(1., slope)
         return (normal - slope*tangent)/scale, intercept/scale - self.half_width
 
-    def far_exit_lane(self, bearing, known):
-        """Estimate the receiving lane from the far kerb of the left-hand T junction."""
+    def far_exit_lane(self, bearing, known, stations=(0., 1., 2., 3., 4.)):
+        """Estimate the receiving lane from the far kerb along the requested exit."""
         tangent = np.array([np.cos(bearing), np.sin(bearing)])
         normal = np.array([-tangent[1], tangent[0]])
         # Cast parallel rays across the receiving road. Require asphalt before
         # the lip and continuous non-road beyond it on several adjacent rays.
         distances = np.arange(-3., 18., CELL)
         edges = []
-        for station in (0., 1., 2., 3., 4.):
+        for station in stations:
             x, y = station*tangent[:, None] - normal[:, None]*distances
             col, row = np.rint(x/CELL + ORIGIN[0]).astype(int), np.rint(y/CELL + ORIGIN[1]).astype(int)
             inside = (col >= 0) & (col < COLS) & (row >= 0) & (row < ROWS)
@@ -334,7 +335,33 @@ class TurnView:
             return normal, self.half_width - np.median(edges)
         return None
 
-    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False, opening_lead=0., approach_angle=None, first_left=False):
+    def crossroads_exit_lane(self, bearing, known, exit_line):
+        """Track the receiving lane across the unpainted centre of a four-way junction."""
+        normal = np.array([-np.sin(bearing), np.cos(bearing)])
+        heading = self.pose[2]
+        c, s = np.cos(heading), np.sin(heading)
+        rotation = np.array([[c, -s], [s, c]])
+        target = exit_line
+        if target is None:
+            # Looking straight ahead here would find the continuation of our
+            # approach road. Sample the far kerb down the left branch instead.
+            target = self.far_exit_lane(bearing, known, stations=(6., 7., 8., 9., 10.))
+        if target is None and self.crossing_lane_point is not None:
+            delta = self.crossing_lane_point - self.pose[:2]
+            return normal, delta @ (rotation @ normal)
+        if target is None:
+            # Without exit paint or kerb, wait for the cross street to open
+            # beside the front axle. Its outbound lane lies in the far half.
+            patch = (X >= .5) & (X <= 2.) & (Y >= -4.) & (Y <= -2.5)
+            recent = self.last_seen[patch] > monotonic() - self.epoch - 3.
+            if np.mean(recent & (self.grid[patch] == 1)) < .8:
+                return None
+            target = normal, -(1.25 + 3.*self.half_width)
+        normal, offset = target
+        self.crossing_lane_point = self.pose[:2] + offset*(rotation @ normal)
+        return target
+
+    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False, opening_lead=0., approach_angle=None, fit_left_arc=False, use_far_kerb=False):
         """Score short trajectories using camera clearance and the requested exit bearing."""
         if (monotonic() - self.seen_at > 1. or self.pose is None or
                 np.linalg.norm(self.pose[:2] - self.seen_position) > 2.):
@@ -351,8 +378,12 @@ class TurnView:
             if abs(wrap(paint_bearing - remaining)) > .20:
                 remaining = paint_bearing
         exit_target = exit_line
-        if first_left and exit_target is None and remaining > .5:
+        if use_far_kerb and exit_target is None and remaining > .5:
             exit_target = self.far_exit_lane(remaining, known)
+        if fit_left_arc and not use_far_kerb and remaining > .45 and approach_angle is None:
+            exit_target = self.crossroads_exit_lane(remaining, known, exit_line)
+            if exit_target is None:
+                approach_angle = float(np.clip(remaining - np.pi/2, -.1, .1))
         angles = np.linspace(-.58,.58,31)
         curvature = np.tan(angles[:,None]) / 2.5
         travel = np.arange(1., 10., .4)
@@ -408,7 +439,7 @@ class TurnView:
             # Far paint can be visible across an intersection before near-field
             # lane pairs appear. Reward merging on the correct side of it.
             score -= 1.4 * np.mean(np.minimum(centre_error[:,travel>6], 8.),axis=1)
-        if first_left and exit_target is not None and remaining > .45:
+        if fit_left_arc and exit_target is not None and remaining > .45:
             # Match the arc to the receiving lane. While it is still far
             # ahead, cross straight before bending into the outbound lane.
             n, offset = exit_target
