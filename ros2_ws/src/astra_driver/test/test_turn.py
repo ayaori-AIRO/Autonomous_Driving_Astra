@@ -372,3 +372,37 @@ def test_final_turn_can_begin_gently_before_the_kerb_is_alongside():
 
     closed = observed_view(approach)
     assert abs(closed.choose(-np.pi/2, None, right_turn=True, check_exit_corridor=True)) < .05
+
+
+def test_first_left_uses_depth_of_transverse_kerb_and_rejects_missing_ranges():
+    height, width = 480, 640
+    rows = np.arange(height)[:, None]
+    tilt = np.deg2rad(5.)
+    ray = (rows-height/2)/(width/2)
+    z = 1.2 / np.maximum(.001, np.sin(tilt) + ray*np.cos(tilt))
+    x = 1.4 + z*(np.cos(tilt)-ray*np.sin(tilt))
+    rgb = np.empty((height, width, 3), dtype=np.uint8)
+    rgb[:] = np.where((x < 14.)[:, :, None], [42, 44, 55], [75, 72, 70])
+    depth = np.broadcast_to(np.minimum(z*1000, 65535), (height, width)).astype('uint16')
+    view = TurnView()
+    view.update(rgb, 0., np.zeros(2), 0.)
+    view.observe_t_junction_kerb(rgb, np.zeros_like(depth), np.pi/2)
+    assert view.crossing_lane_point is None
+    view.observe_t_junction_kerb(rgb, depth, np.pi/2)
+    assert view.crossing_lane_point == pytest.approx([14.-view.half_width, 0.], abs=.5)
+    first_edge = view.crossing_lane_point.copy()
+    # A parallel edge behind the pavement cannot replace the established kerb.
+    rgb[:] = np.where((x < 18.)[:, :, None], [42, 44, 55], [75, 72, 70])
+    view.observe_t_junction_kerb(rgb, depth, np.pi/2)
+    np.testing.assert_allclose(view.crossing_lane_point, first_edge)
+
+
+def test_first_left_does_not_apply_lock_before_receiving_lane_is_visible():
+    view = observed_view(np.ones_like(X, dtype=bool))
+    assert abs(view.choose(np.pi/2, None, fit_left_arc=True, use_far_kerb=True)) <= .06
+
+
+def test_first_left_allows_room_for_outside_front_corner():
+    view = observed_view(np.ones_like(X, dtype=bool))
+    view.crossing_lane_point = np.array([8., 0.])
+    assert view.choose(np.pi/2, None, fit_left_arc=True, use_far_kerb=True) > .2

@@ -52,6 +52,7 @@ class Driver(Node):
             return
         rgb = np.frombuffer(m.data, np.uint8).reshape(m.height, m.step)[:,:m.width*3]
         rgb = rgb.reshape(m.height, m.width, 3)
+        depth_mm = None
         if self.missions is not None:
             if (depth.encoding != '16UC1' or depth.width != m.width or depth.height != m.height
                     or depth.step < 2*m.width or depth.step % 2):
@@ -68,7 +69,7 @@ class Driver(Node):
         lane, line, light, yellow, white, angle, width = measure(road_rgb, self.course.pitch, overlay, gap, school=self.missions is not None)
         self.course.visual_angle = angle
         self.course.lane, self.course.line, self.course.light = lane, line, light
-        self.course.observe_turn(rgb, width, overlay, gap)
+        self.course.observe_turn(rgb, width, overlay, gap, depth_mm)
         self.last_image = monotonic()
         if self.display:
             self.pending_display = (overlay, rgb, self.course.pitch, yellow, white)

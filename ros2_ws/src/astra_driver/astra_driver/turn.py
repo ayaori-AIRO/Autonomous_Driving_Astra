@@ -338,6 +338,48 @@ class TurnView:
             return normal, self.half_width - np.median(edges)
         return None
 
+    def observe_t_junction_kerb(self, rgb, depth_mm, bearing):
+        """Anchor the outer edge of the receiving road using aligned front depth."""
+        h, w = depth_mm.shape
+        r, g, b = rgb.astype(np.int16).transpose(2, 0, 1)
+        road = asphalt_mask(r, g, b, self.school)
+        # The far edge has road immediately below it and pavement above it.
+        rows, cols = np.nonzero(road[4:-4] & road[6:-2] & road[8:]
+                                & ~road[2:-6] & ~road[:-8])
+        rows += 4
+        z = depth_mm[rows, cols].astype(float) * .001
+        tilt = math.radians(5)
+        x = 1.4 + z*(math.cos(tilt) - (rows-h/2)/(w/2)*math.sin(tilt))
+        y = z*(w/2-cols)/(w/2)
+        along = x*np.cos(bearing) + y*np.sin(bearing)
+        outward = x*np.sin(bearing) - y*np.cos(bearing)
+        valid = (rows > .42*h) & (z > 1.) & (outward > 2.) & (outward < 30.)
+        edges = []
+        for station in np.arange(-1., 7., .5):
+            values = outward[valid & (along >= station) & (along < station+.5)]
+            if values.size >= 3:
+                edges.append((station+.25, np.quantile(values, .8)))
+        if len(edges) < 8:
+            return
+        stations, distances = np.array(edges).T
+        # Long, transverse support rejects a single side kerb or tree shadow.
+        support = np.abs(distances[:, None] - distances) < .65
+        good = support[np.argmax(support.sum(axis=1))]
+        if good.sum() < 7 or np.ptp(stations[good]) < 3.5:
+            return
+        normal_heading = self.pose[2] + bearing + np.pi/2
+        normal = np.array([np.cos(normal_heading), np.sin(normal_heading)])
+        offset = self.half_width - np.median(distances[good])
+        point = self.pose[:2] + offset*normal
+        if self.crossing_lane_point is None:
+            self.crossing_lane_point = point
+        else:
+            # The outer road edge is stationary. Do not switch to the
+            # parallel grass boundary behind the sidewalk as it comes into view.
+            drift = (point - self.crossing_lane_point) @ normal
+            if abs(drift) < .65:
+                self.crossing_lane_point += .12*drift*normal
+
     def crossroads_exit_lane(self, bearing, known, exit_line):
         """Track the receiving lane across the unpainted centre of a four-way junction."""
         normal = np.array([-np.sin(bearing), np.cos(bearing)])
@@ -381,8 +423,16 @@ class TurnView:
             if abs(wrap(paint_bearing - remaining)) > .20:
                 remaining = paint_bearing
         exit_target = exit_line
-        if use_far_kerb and exit_target is None and remaining > .5:
-            exit_target = self.far_exit_lane(remaining, known)
+        if use_far_kerb and exit_target is None and remaining > .45 and approach_angle is None:
+            if self.crossing_lane_point is not None:
+                normal = np.array([-np.sin(remaining), np.cos(remaining)])
+                heading = self.pose[2] + remaining + np.pi/2
+                world_normal = np.array([np.cos(heading), np.sin(heading)])
+                exit_target = normal, (self.crossing_lane_point-self.pose[:2]) @ world_normal
+            else:
+                exit_target = self.far_exit_lane(remaining, known)
+                if exit_target is None and remaining > 1.25:
+                    approach_angle = float(np.clip(remaining - np.pi/2, -.1, .1))
         if fit_left_arc and not use_far_kerb and remaining > .45 and approach_angle is None:
             exit_target = self.crossroads_exit_lane(remaining, known, exit_line)
             if exit_target is None:
@@ -501,7 +551,12 @@ class TurnView:
             bearing = np.arctan2(-n[0], n[1])
             sweep = 1. - np.cos(bearing)
             # Leave room for the outside front corner as the wheels turn in.
-            distance -= .65*sweep
+            clearance = .65
+            if use_far_kerb and self.crossing_lane_point is not None:
+                # The outside front corner sweeps beyond the rear axle's arc.
+                radius = 7.5
+                clearance = np.hypot(radius + .875, 3.3) - radius
+            distance -= clearance*sweep
             target = (0. if distance > 7.5*sweep + .5 else
                       np.arctan2(2.5*sweep, max(distance, .2)))
             score -= 15.*abs(angles-target)

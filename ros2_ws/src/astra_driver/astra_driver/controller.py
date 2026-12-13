@@ -120,7 +120,7 @@ class CourseController:
             return self.finish_bar_m - self.progress - FRONT_BUMPER_M - STOP_CLEARANCE_M
         return None
 
-    def observe_turn(self, rgb, width=None, overlay=None, gap=None):
+    def observe_turn(self, rgb, width=None, overlay=None, gap=None, depth_mm=None):
         if self.heading is None:
             return
         self.observe_finish_bar()
@@ -223,6 +223,8 @@ class CourseController:
         station, _ = course.TURNS[self.turn_index]
         turn_size = np.deg2rad(course.OBLIQUE_TURN_DEGREES.get(station, 90.))
         remaining = wrap(self.turn_sign*turn_size - rotated)
+        if self.turn_index == 1 and depth_mm is not None and abs(rotated) < .35:
+            self.turn_view.observe_t_junction_kerb(rgb, depth_mm, remaining)
         lane_found = (self.turn_sign*rotated > .65 and self.visual_angle is not None
                       and self.lane is not None)
         exit_observed = lane_found and abs(remaining) < .60
