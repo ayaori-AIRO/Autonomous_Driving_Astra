@@ -96,6 +96,20 @@ class LaneGap:
         return measured, np.column_stack((x, left-last_offset))
 
 
+    def straight_right_edge(self, rotated, half_width):
+        """Follow the near entry stripe while it still parallels the approach."""
+        samples = [(x, y) for x, y, _ in self.right_stripe if 2.8 <= x <= 6.5]
+        if len(samples) < 8:
+            return None
+        x, y = np.asarray(samples[::-1]).T
+        if x[0] > 3.8 or np.ptp(x) < 1.8 or np.max(np.diff(x)) > .65:
+            return None
+        slope, intercept = np.polyfit(x, y, 1)
+        tangent = np.arctan(slope)
+        if abs(rotated + tangent) > .18 or np.max(abs(y - slope*x - intercept)) > .15:
+            return None
+        return float(np.clip(tangent + np.arctan2(intercept + half_width, 3.), -.18, .18))
+
     def through_lane(self, last_width):
         """Track the through road from its continuous right paint on the local road plane."""
         if len(self.right_stripe) < 8:
@@ -426,21 +440,27 @@ def lane_steering(paired):
     return float(angles[np.argmax(score)])
 
 
-def measure(rgb, pitch=0., overlay=None, gap=None, *, school=False):
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+def lane_masks(rgb, hsv, *, school=False):
     yellow = cv2.inRange(hsv, (18, 75, 85), (39, 255, 255))
     white = cv2.inRange(hsv, (0, 0, 195), (179, 62, 255))
-    red, green, blue = rgb.astype(np.int16).transpose(2, 0, 1)
     if school:
         # In backlight paint can lose most of its saturation; glare on grey
         # asphalt brightens all three channels, yellow retains a blue deficit.
         height_start = rgb.shape[0]//2
+        red, green, blue = rgb[height_start:].astype(np.int16).transpose(2, 0, 1)
         yellow[height_start:] |= (
-            sunlit_yellow(red[height_start:], green[height_start:], blue[height_start:]).astype('B') * 255)
+            sunlit_yellow(red, green, blue).astype('B') * 255)
         value = hsv[height_start:, :, 2]
         contrast = cv2.morphologyEx(value, cv2.MORPH_TOPHAT, np.ones((1, 25), 'B'))
         white[height_start:] |= ((contrast > 32) & (value > 72) &
                                  (hsv[height_start:, :, 1] < 65)).astype('B') * 255
+    return yellow, white
+
+
+def measure(rgb, pitch=0., overlay=None, gap=None, *, school=False):
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    yellow, white = lane_masks(rgb, hsv, school=school)
+    red, green, blue = rgb.astype(np.int16).transpose(2, 0, 1)
     asphalt = asphalt_mask(red, green, blue, school)
     lane, line, steering, width = ground_markings(yellow, white, pitch, overlay, asphalt, gap)
     return lane, line, signal_color(hsv, sunlit=school), yellow, white, steering, width

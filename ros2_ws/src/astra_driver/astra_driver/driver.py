@@ -11,8 +11,9 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, Imu
 
+from .depth_view import live_view
 from .controller import CourseController
-from .vision import LaneGap, measure, recover_shaded_paint
+from .vision import LaneGap, lane_masks, measure, recover_shaded_paint
 from .missions import MissionControl
 from .overlay import LaneOverlay
 
@@ -24,8 +25,11 @@ class Driver(Node):
         self.pub = self.create_publisher(AckermannDrive, '/cmd_ackermann', 1)
         self.missions = MissionControl() if self.declare_parameter('scenario', False).value else None
         self.steer = 0.
+        self.display_depth = None
         if self.missions is None:
             self.create_subscription(Image, '/camera/image_raw', self.image, 1)
+            if self.display:
+                self.create_subscription(Image, '/camera/depth/image_raw', self.cache_display_depth, 1)
         else:
             colour = message_filters.Subscriber(self, Image, '/camera/image_raw', qos_profile=1)
             depth = message_filters.Subscriber(self, Image, '/camera/depth/image_raw', qos_profile=1)
@@ -47,6 +51,17 @@ class Driver(Node):
         self.course.wheel_motion(p.x, p.y, m.twist.twist.linear.x)
         self.last_odom = monotonic()
 
+    def cache_display_depth(self, depth):
+        self.display_depth = depth
+
+    @staticmethod
+    def depth_array(depth, height, width):
+        if (depth.encoding != '16UC1' or depth.width != width or depth.height != height
+                or depth.step < 2*width or depth.step % 2 or len(depth.data) != depth.height*depth.step):
+            return None
+        dtype = '>u2' if depth.is_bigendian else '<u2'
+        return np.frombuffer(depth.data, dtype).reshape(height, depth.step//2)[:, :width]
+
     def image(self, m, depth=None):
         if m.encoding != 'rgb8':
             return
@@ -54,12 +69,8 @@ class Driver(Node):
         rgb = rgb.reshape(m.height, m.width, 3)
         depth_mm = None
         if self.missions is not None:
-            if (depth.encoding != '16UC1' or depth.width != m.width or depth.height != m.height
-                    or depth.step < 2*m.width or depth.step % 2):
-                return
-            dtype = '>u2' if depth.is_bigendian else '<u2'
-            depth_mm = np.frombuffer(depth.data, dtype).reshape(m.height, depth.step//2)[:, :m.width]
-            if not np.any(depth_mm):
+            depth_mm = self.depth_array(depth, m.height, m.width)
+            if depth_mm is None or not np.any(depth_mm):
                 return
             self.missions.observe(rgb, depth_mm, self.course.progress, self.steer,
                                   self.course.heading or 0., monotonic())
@@ -72,7 +83,7 @@ class Driver(Node):
         self.course.observe_turn(rgb, width, overlay, gap, depth_mm)
         self.last_image = monotonic()
         if self.display:
-            self.pending_display = (overlay, rgb, self.course.pitch, yellow, white)
+            self.pending_display = (overlay, rgb, self.course.pitch, yellow, white, depth_mm, m.header.stamp)
 
     def control(self):
         msg = AckermannDrive()
@@ -86,13 +97,34 @@ class Driver(Node):
         self.steer = msg.steering_angle
         self.pub.publish(msg)
         if frame:
-            overlay, rgb, pitch, yellow, white = frame
-            raw = overlay.draw(rgb, pitch, self.course, msg.speed, msg.steering_angle)
-            if self.missions is not None:
-                cv2.putText(raw, self.missions.reason, (10, 103), cv2.FONT_HERSHEY_SIMPLEX,
+            overlay, rgb, pitch, yellow, white, depth_mm, stamp = frame
+            if self.missions is None and self.display_depth is not None:
+                # Depth is display-only here. Keep RGB steering independent of its arrival.
+                depth = self.display_depth
+                lag_ns = ((depth.header.stamp.sec - stamp.sec) * 10**9
+                          + depth.header.stamp.nanosec - stamp.nanosec)
+                if abs(lag_ns) <= 50_000_000:  # at most one camera period
+                    depth_mm = self.depth_array(depth, *rgb.shape[:2])
+            scenario = self.missions is not None
+            # Compare the two detector versions even when automatic gain is unity.
+            other = rgb if scenario else recover_shaded_paint(rgb)
+            other_hsv = cv2.cvtColor(other, cv2.COLOR_RGB2HSV)
+            other_yellow, other_white = lane_masks(other, other_hsv, school=not scenario)
+            if scenario:
+                legacy_yellow, legacy_white = other_yellow, other_white
+                enhanced_yellow, enhanced_white = yellow, white
+            else:
+                legacy_yellow, legacy_white = yellow, white
+                enhanced_yellow, enhanced_white = other_yellow, other_white
+            legacy_markings = legacy_white | legacy_yellow
+            legacy = cv2.merge((legacy_white, legacy_markings, legacy_markings))
+            markings = enhanced_white | enhanced_yellow
+            enhanced_rgb = cv2.merge((markings, markings, enhanced_white))
+            enhanced = overlay.draw(enhanced_rgb, pitch, self.course, msg.speed, msg.steering_angle)
+            if scenario:
+                cv2.putText(enhanced, self.missions.reason, (10, 103), cv2.FONT_HERSHEY_SIMPLEX,
                             .7, (0, 220, 255), 2)
-            masks = cv2.merge((white, white | yellow, white | yellow))
-            cv2.imshow('Astra | camera / lane masks', cv2.hconcat([raw, masks]))
+            cv2.imshow('Astra | driving cameras', live_view(rgb, enhanced, legacy, depth_mm))
             cv2.waitKey(1)
         self.get_logger().info(
             f'elapsed={self.course.elapsed_text}, {self.course.progress:.1f} m, v={self.course.speed:.1f}, '

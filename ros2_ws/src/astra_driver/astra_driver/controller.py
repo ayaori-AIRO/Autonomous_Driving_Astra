@@ -151,7 +151,8 @@ class CourseController:
         local_turn = self.turn_active and self.turn_on_grade
         self.turn_view.update(rgb, 0. if local_turn else self.pitch, self.local_position, self.heading)
         protected_left = self.turn_index in (1, 4)
-        if (protected_left and abs(self.progress - course.TURNS[self.turn_index][0]) <= 12.
+        guard_entry_paint = protected_left or self.turn_index == 5
+        if (guard_entry_paint and abs(self.progress - course.TURNS[self.turn_index][0]) <= 12.
                 and (not self.turn_active or abs(wrap(self.heading-self.entry_heading)) < .15)):
             end = self.turn_view.approach_paint_end()
             if end is not None:
@@ -229,6 +230,9 @@ class CourseController:
                       and self.lane is not None)
         exit_observed = lane_found and abs(remaining) < .60
         follow_exit_borders = protected_left or self.turn_sign < 0 or turn_size < pi/2
+        entry_steer = None
+        if self.turn_index == 6 and gap is not None and abs(rotated) < .30:
+            entry_steer = gap.straight_right_edge(rotated, self.turn_view.half_width)
         final_lane = None
         if self.turn_index == 8 and abs(remaining) < .55 and gap is not None:
             # A continuous right edge fixes the lane centre even before the
@@ -251,7 +255,9 @@ class CourseController:
             offset, heading_error = final_lane
             self.turn_angle = float(np.clip(1.1*heading_error + atan2(offset, 3.), -.38, .38))
             self.turn_view.last_angle = self.turn_angle
-        elif protected_left and self.progress < self.approach_paint_end_m + 1.25:
+        elif entry_steer is not None:
+            self.turn_angle = self.turn_view.last_angle = entry_steer
+        elif guard_entry_paint and self.progress < self.approach_paint_end_m + 1.25:
             # Keep our lane until the rear axle clears the measured paint tip.
             approach = self.visual_angle if self.visual_angle is not None else -rotated
             self.turn_angle = self.turn_view.choose(0., None, overlay,
@@ -269,7 +275,7 @@ class CourseController:
                                                     right_turn=self.turn_sign < 0, fit_left_arc=protected_left,
                                                     use_far_kerb=self.turn_index == 1,
                                                     wait_for_opening=self.turn_index in (0, 2, 3),
-                                                    check_exit_corridor=self.turn_index == 8,
+                                                    check_exit_corridor=self.turn_index in (6, 8),
                                                     opening_lead=.8 if self.turn_index == 2 else 0.)
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
         if follow_exit_borders:

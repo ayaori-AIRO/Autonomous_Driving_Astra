@@ -154,7 +154,7 @@ def test_fourth_turn_can_start_while_third_still_waits_for_nearer_pavement():
     assert view.corner_open and angle < -.12
 
 
-@pytest.mark.parametrize("turn_index", [0, 3, 8], ids=["signal3", "signal5", "signal6"])
+@pytest.mark.parametrize("turn_index", [0, 3, 6, 8], ids=["signal3", "signal5", "oblique", "signal6"])
 def test_right_turn_uses_its_intersection_clearance_check(turn_index):
     from unittest.mock import patch
 
@@ -164,10 +164,10 @@ def test_right_turn_uses_its_intersection_clearance_check(turn_index):
     with patch.object(c.turn_view, 'choose', return_value=0.) as choose:
         c.observe_turn(np.zeros((240, 320, 3), np.uint8))
     assert c.turn_active
-    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=turn_index != 8, check_exit_corridor=turn_index == 8, opening_lead=0., fit_left_arc=False, use_far_kerb=False)
+    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=turn_index in (0, 3), check_exit_corridor=turn_index in (6, 8), opening_lead=0., fit_left_arc=False, use_far_kerb=False)
 
 
-@pytest.mark.parametrize("index", [1, 4])
+@pytest.mark.parametrize("index", [1, 4, 5])
 def test_left_turn_tracks_longitudinal_paint_tip_past_camera_blind_spot(index):
     from unittest.mock import patch
 
@@ -406,3 +406,20 @@ def test_first_left_allows_room_for_outside_front_corner():
     view = observed_view(np.ones_like(X, dtype=bool))
     view.crossing_lane_point = np.array([8., 0.])
     assert view.choose(np.pi/2, None, fit_left_arc=True, use_far_kerb=True) > .2
+
+
+def test_oblique_right_follows_straight_entry_edge_until_it_bends():
+    from astra_driver.vision import LaneGap
+
+    gap = LaneGap()
+    x = np.linspace(5.74, 3.01, 48)
+    # The right edge points towards the image centre when the car has
+    # started drifting right. It can disappear from the detector beyond 5.74 m.
+    gap.right_stripe = list(zip(x, .08*x-.52, np.full_like(x, np.nan)))
+    assert gap.straight_right_edge(-.08, 1.08) > 0.
+    gap.right_stripe = list(zip(x, np.full_like(x, -1.08), np.full_like(x, 2.16)))
+    assert gap.straight_right_edge(0., 1.08) == pytest.approx(0.)
+    gap.right_stripe = list(zip(x, -.5*x+1., np.full_like(x, np.nan)))
+    assert gap.straight_right_edge(0., 1.08) is None
+    gap.right_stripe = gap.right_stripe[:3]
+    assert gap.straight_right_edge(0., 1.08) is None
