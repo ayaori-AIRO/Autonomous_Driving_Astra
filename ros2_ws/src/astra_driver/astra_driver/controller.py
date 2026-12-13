@@ -1,5 +1,6 @@
 """Select the next maneuver by odometer distance and steer from the camera."""
 from math import asin, atan2, cos, pi, sin
+from time import monotonic
 
 import numpy as np
 
@@ -9,6 +10,8 @@ from .turn import TurnView, wrap
 
 CRUISE_SPEED = 8.0
 TURN_SPEED = 2.8
+FRONT_BUMPER_M = 2.05
+STOP_CLEARANCE_M = 1.0
 
 
 class CourseController:
@@ -16,6 +19,9 @@ class CourseController:
         self.reset()
 
     def reset(self):
+        self.started_at = monotonic()
+        self.finished_at = None
+        self.finish_bar_m = self.finish_bar_candidate_m = None
         self.progress = 0.
         self.previous = self.heading = None
         self.speed = self.pitch = 0.
@@ -28,6 +34,7 @@ class CourseController:
         self.approach_paint_end_m = -np.inf
         self.turn_angle = self.visual_angle = None
         self.lane = self.line = self.light = None
+        self.signal_station = self.observed_bar_m = None
         self.crossed_until = self.straight_until = -1.
         self.approach_heading = None
         self.divided_angle = None
@@ -37,6 +44,12 @@ class CourseController:
         self.last_yellow_m = -np.inf
         self.opposite_offset = None
         self.opposite_at = -np.inf
+
+    @property
+    def elapsed_text(self):
+        end = monotonic() if self.finished_at is None else self.finished_at
+        minutes, tenths = divmod(int((end - self.started_at) * 10), 600)
+        return f'{minutes:02d}:{tenths // 10:02d}.{tenths % 10}'
 
     def orientation(self, q):
         self.heading = atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
@@ -56,9 +69,29 @@ class CourseController:
         self.speed = speed
         self.previous = current
 
+    def observe_finish_bar(self):
+        # Only the outbound straight after the last turn leads to the finish.
+        if self.turn_index != len(course.TURNS) or self.line is None or not 2. < self.line < 18.:
+            self.finish_bar_candidate_m = None
+            return
+        measured = self.progress + self.line
+        if self.finish_bar_m is not None:
+            if abs(measured - self.finish_bar_m) < 2.:
+                self.finish_bar_m = measured
+        elif self.finish_bar_candidate_m is not None and abs(measured - self.finish_bar_candidate_m) < 1.:
+            self.finish_bar_m = measured
+        self.finish_bar_candidate_m = measured
+
+    @property
+    def finish_room(self):
+        if self.finish_bar_m is not None:
+            return self.finish_bar_m - self.progress - FRONT_BUMPER_M - STOP_CLEARANCE_M
+        return None
+
     def observe_turn(self, rgb, width=None, overlay=None, gap=None):
         if self.heading is None:
             return
+        self.observe_finish_bar()
         if gap is not None and gap.local_road_plane:
             self.last_grade_distance = self.progress
         if not self.turn_active and self.turn_index < len(course.TURNS):
@@ -182,14 +215,23 @@ class CourseController:
             return speed
         # Distance gates exclude distant or cross-traffic lamps. Near a
         # known signal the camera colour remains useful even if paint is lost.
-        gap = next((m - self.progress for m in course.SIGNAL_METRES
-                    if -3. <= m - self.progress < 32.), None)
-        if gap is None:
-            self.wait = False
+        station = next((m for m in course.SIGNAL_METRES
+                        if -3. <= m - self.progress < 32.), None)
+        if self.wait and self.signal_station is not None:
+            station = self.signal_station
+        if station != self.signal_station:
+            self.signal_station = station
+            self.observed_bar_m = None
+        if station is None:
             return speed
-        distance = gap
-        if self.line is not None and abs(self.line - gap) < 12:
-            distance = self.line
+        gap = station - self.progress
+        if self.line is not None and abs(self.line - gap) < 12.:
+            measured = self.progress + self.line
+            if self.observed_bar_m is None or abs(measured - self.observed_bar_m) < 3.:
+                self.observed_bar_m = measured
+        # Keep the last camera observation as the stripe passes below the
+        # bonnet. Wheel travel measures how much of that gap remains.
+        distance = gap if self.observed_bar_m is None else self.observed_bar_m - self.progress
         if self.light == 'green':
             self.wait = False
             if gap < 5. and distance <= 5.:
@@ -197,16 +239,35 @@ class CourseController:
         elif self.light in ('red', 'yellow'):
             self.wait = True
         if self.wait:
-            if distance <= 7. + .1*self.speed**2:
+            if station == course.SIGNAL_METRES[0] and self.progress < .5:
                 return 0.
-            return min(speed, 4., max(1.2, (distance - 7.)*.55))
+            # Without a visual fix the course station is only approximate.
+            target = 7. if self.observed_bar_m is None else FRONT_BUMPER_M + STOP_CLEARANCE_M
+            room = distance - target
+            braking = .10*self.speed**2 + .10*abs(self.speed)
+            if room <= max(.15, braking):
+                return 0.
+            return min(speed, 4., max(.65, room*.55))
         return speed
 
     def drive(self, overlay=None):
         remaining = course.FINISH_M - self.progress
-        if self.done or remaining <= .5:
-            self.done = True
+        if self.done:
             return 0., 0.
+        room = self.finish_room
+        if room is not None:
+            if room <= max(.15, .10*self.speed**2 + .10*abs(self.speed)):
+                if abs(self.speed) < .15 and room <= .2:
+                    self.finished_at = monotonic()
+                    self.done = True
+                return 0., 0.
+            finish_speed = min(3., max(.65, .55*room))
+        else:
+            # The odometer only locates the search area. Approach slowly if
+            # the stop bar is still ahead at the nominal finish distance.
+            if remaining < -25.:
+                return 0., 0.
+            finish_speed = max(1.2, .4*remaining)
         if self.turn_active:
             angle = self.turn_angle
             speed = TURN_SPEED
@@ -241,4 +302,4 @@ class CourseController:
             distance, _ = course.TURNS[self.turn_index]
             # The motor takes several metres to slow down before either turn.
             speed = min(speed, TURN_SPEED + .3*max(0., distance - self.progress - 2.))
-        return float(self.signal_speed(min(speed, max(.6, .4*remaining)))), float(angle)
+        return float(self.signal_speed(min(speed, finish_speed))), float(angle)

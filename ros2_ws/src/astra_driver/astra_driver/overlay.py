@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .course import FINISH_M, TURNS
+from .course import TURNS
 
 
 @dataclass
@@ -63,9 +63,15 @@ class LaneOverlay:
             at, direction = TURNS[course.turn_index]
             turn = (f'Turning {direction}' if course.turn_active else
                     f'{direction.upper()} in {max(0., at-course.progress):.1f} m')
+        elif course.done:
+            turn = 'Finished'
+        elif course.finish_room is None:
+            turn = 'Looking for finish stop line'
         else:
-            turn = f'Finish in {max(0., FINISH_M-course.progress):.1f} m'
+            turn = f'Finish in {max(0., course.finish_room):.1f} m'
         cv2.putText(raw, f'{course.progress:.1f} m | {turn}', (10, 26), 0, .68, (0, 210, 255), 2)
         cv2.putText(raw, f'{course.light or "--"} | {course.speed:.1f} m/s | cmd {speed:.1f} m/s',
                     (10, 51), 0, .55, (0, 210, 255), 1)
+        cv2.putText(raw, f'Time {course.elapsed_text}', (10, 76), 0, .62,
+                    (0, 210, 255), 2, cv2.LINE_AA)
         return raw

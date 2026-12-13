@@ -148,10 +148,11 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
     road_plane_pairs = []
     narrow_pairs = []
     grade_corrected_rows = 0
-    stop_bar = None
+    stop_bar = local_stop_bar = None
     mount_tilt = np.deg2rad(5)
     rays = (np.arange(height) - height/2) / focal
     local_down = np.sin(mount_tilt) + rays*np.cos(mount_tilt)
+    local_forward_by_row = 1.4 + 1.2*(np.cos(mount_tilt)-rays*np.sin(mount_tilt))/np.maximum(.001, local_down)
     forward_by_row = 1.4 + 1.2*(cosine-rays*sine)/np.maximum(.001, sine+rays*cosine)
     for row in range(int(height*.49), int(height*.95), 2):
         ray = (row - height/2) / focal
@@ -172,6 +173,15 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
         for lo, hi in zip(left[bars], right[bars]):
             if is_stop_bar(white, asphalt, row, lo, hi, forward_by_row):
                 stop_bar = forward
+
+        # On a sustained grade the nearby road pitches with the camera.
+        # A transverse stripe can fail the width test on a horizontal plane.
+        if abs(pitch) > .04 and 2.5 < local_forward_by_row[row] < 14.:
+            local_widths = (right-left)*1.2/(focal*local_down[row])
+            bars = (local_widths > 2.) & (local_widths < 5.) & (left < width/2) & (right > width/2)
+            for lo, hi in zip(left[bars], right[bars]):
+                if is_stop_bar(white, asphalt, row, lo, hi, local_forward_by_row):
+                    local_stop_bar = local_forward_by_row[row]
 
         if not 3.0 < forward < 24:
             continue
@@ -335,6 +345,8 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
             if overlay is not None:
                 overlay.lane_centres = [(d, (l+r)/2) for d, l, r in borders]
                 overlay.local_turn_plane = True
+    if local_stop_bar is not None and (stop_bar is None or grade_corrected_rows >= 4):
+        stop_bar = local_stop_bar
     return lane, stop_bar, angle, width
 
 

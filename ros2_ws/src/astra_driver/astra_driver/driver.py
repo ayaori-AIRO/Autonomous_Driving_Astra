@@ -67,7 +67,7 @@ class Driver(Node):
             cv2.imshow('Astra | camera / lane masks', cv2.hconcat([raw, masks]))
             cv2.waitKey(1)
         self.get_logger().info(
-            f'{self.course.progress:.1f} m, v={self.course.speed:.1f}, '
+            f'elapsed={self.course.elapsed_text}, {self.course.progress:.1f} m, v={self.course.speed:.1f}, '
             f'turn={self.course.turn_index}/{self.course.turn_active}, angle={self.course.turn_angle}, light={self.course.light}, wait={self.course.wait}, command={msg.speed:.1f}',
             throttle_duration_sec=10.)
 

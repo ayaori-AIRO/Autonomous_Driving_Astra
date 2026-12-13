@@ -29,7 +29,7 @@ def test_turn_starts_at_odometer_reading_in_any_orientation(heading):
     assert c.turn_active and c.turn_sign == -1
     assert c.drive() == (0., 0.)  # turn needs a visible corridor
     c.progress = course.FINISH_M
-    assert c.drive() == (0., 0.) and c.done
+    assert c.drive() == (0., 0.) and not c.done
 
 
 def test_straight_crossing_rejects_left_branch():
@@ -83,3 +83,47 @@ def test_fourth_stop_rejects_early_bar_but_brakes_without_paint_on_red():
     c.progress = course.SIGNAL_METRES[3] - 6.
     c.light, c.line = 'red', None
     assert c.drive()[0] == 0.
+
+
+@pytest.mark.parametrize('station', course.SIGNAL_METRES[1:])
+def test_red_approach_keeps_camera_distance_until_green(station):
+    c = CourseController()
+    c.progress = station - 9.
+    c.light, c.line, c.speed = 'red', 7., 1.5
+    assert 0. < c.signal_speed(8.) < 4.
+    c.progress += 4.
+    c.light, c.line = None, None
+    assert c.signal_speed(8.) == 0.
+    c.speed = 0.
+    assert c.signal_speed(8.) == 0.
+    c.light = 'green'
+    assert c.signal_speed(8.) == 8.
+
+
+def test_fast_red_approach_brakes_before_slow_one():
+    c = CourseController()
+    c.progress = course.SIGNAL_METRES[2] - 8.
+    c.light, c.line, c.speed = 'red', 8., 8.
+    assert c.signal_speed(8.) == 0.
+    c.speed = 2.
+    assert c.signal_speed(8.) > 0.
+
+def test_finish_waits_for_confirmed_camera_line_and_actual_stop():
+    c = CourseController()
+    c.turn_index = len(course.TURNS)
+    c.progress = course.FINISH_M
+    c.visual_angle = .01
+    c.light = 'red'
+    assert c.drive()[0] > 0 and not c.done
+    c.line = 10.
+    c.observe_finish_bar()
+    assert c.finish_room is None
+    c.observe_finish_bar()
+    assert c.finish_room == pytest.approx(6.95)
+    c.line = None
+    c.observe_finish_bar()
+    c.progress += 7.
+    c.speed = 1.
+    assert c.drive() == (0., 0.) and not c.done
+    c.speed = 0.
+    assert c.drive() == (0., 0.) and c.done

@@ -268,3 +268,17 @@ def test_opposite_edge_guides_only_after_its_offset_has_been_measured():
     assert np.allclose(centres[:, 1], .03*centres[:, 0])
     gap.opposite_stripe[5] = (7., 4.4, np.nan)
     assert gap.opposite_lane(3.2) == (None, None)
+
+
+def test_stop_bar_on_road_sloping_with_vehicle():
+    import numpy as np
+
+    row, col = np.indices((240, 320))
+    tilt = np.deg2rad(5.)
+    ray = (row-120)/160
+    depth = 1.2 / np.maximum(.001, np.sin(tilt) + ray*np.cos(tilt))
+    forward = 1.4 + depth*(np.cos(tilt)-ray*np.sin(tilt))
+    road = np.full((240, 320, 3), (80, 83, 90), np.uint8)
+    lateral = (160-col)*depth/160
+    road[(forward >= 7.) & (forward < 7.4) & (abs(lateral) < 1.4)] = 255
+    assert measure(road, pitch=.15)[1] == pytest.approx(7., abs=.2)
