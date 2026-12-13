@@ -16,6 +16,7 @@ from .controller import CourseController
 from .vision import LaneGap, lane_masks, measure, recover_shaded_paint
 from .missions import MissionControl
 from .overlay import LaneOverlay
+from .score_view import DEFAULT_RESULT, ScoreBoard
 
 
 class Driver(Node):
@@ -38,6 +39,9 @@ class Driver(Node):
         self.create_subscription(Imu, '/imu/data', self.imu, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/odom', self.odom, qos_profile_sensor_data)
         self.course = CourseController(scenario=self.missions is not None)
+        result_path = self.declare_parameter('result_path', DEFAULT_RESULT).value
+        self.board = ScoreBoard(result_path) if self.display else None
+        self.camera_grid = self.shown_panel = None
         self.pending_display = None
         self.last_image = self.last_imu = self.last_odom = -float('inf')
         self.create_timer(.05, self.control)
@@ -48,7 +52,10 @@ class Driver(Node):
 
     def odom(self, m):
         p = m.pose.pose.position
+        round_start = self.course.started_at
         self.course.wheel_motion(p.x, p.y, m.twist.twist.linear.x)
+        if self.board and round_start != self.course.started_at:
+            self.board.reset()
         self.last_odom = monotonic()
 
     def cache_display_depth(self, depth):
@@ -124,8 +131,19 @@ class Driver(Node):
             if scenario:
                 cv2.putText(enhanced, self.missions.reason, (10, 103), cv2.FONT_HERSHEY_SIMPLEX,
                             .7, (0, 220, 255), 2)
-            cv2.imshow('Astra | driving cameras', live_view(rgb, enhanced, legacy, depth_mm))
-            cv2.waitKey(1)
+            self.camera_grid = live_view(rgb, enhanced, legacy, depth_mm)
+            self.board.observe(stamp.sec + stamp.nanosec*1e-9, self.course, self.missions)
+        if self.camera_grid is not None:
+            self.board.poll(monotonic())
+            panel = self.board.panel(self.camera_grid.shape[0])
+            if frame or panel is not self.shown_panel:
+                cv2.imshow('Astra | driving cameras', cv2.hconcat((self.camera_grid, panel)))
+                self.shown_panel = panel
+            key = cv2.waitKey(1) & 255
+            if key == ord('j'):
+                self.board.offset = min(self.board.offset+1, max(0, len(self.board.events)-max(1,(panel.shape[0]-346)//70)))
+            elif key == ord('k'):
+                self.board.offset = max(0, self.board.offset-1)
         self.get_logger().info(
             f'elapsed={self.course.elapsed_text}, {self.course.progress:.1f} m, v={self.course.speed:.1f}, '
             f'turn={self.course.turn_index}/{self.course.turn_active}, angle={self.course.turn_angle}, light={self.course.light}, wait={self.course.wait}, command={msg.speed:.1f}, mission={self.missions.reason if self.missions else "off"}',
