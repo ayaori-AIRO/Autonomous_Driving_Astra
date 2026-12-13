@@ -10,6 +10,7 @@ from .turn import TurnView, wrap
 
 CRUISE_SPEED = 8.0
 TURN_SPEED = 2.8
+FINISH_APPROACH_SPEED = 3.0
 FRONT_BUMPER_M = 2.05
 STOP_CLEARANCE_M = 1.0
 
@@ -21,6 +22,8 @@ class CourseController:
     def reset(self):
         self.started_at = monotonic()
         self.finished_at = None
+        self.finish_lane_heading = self.finish_lane_point = None
+        self.finish_lane_seen_m = -np.inf
         self.finish_bar_m = self.finish_bar_candidate_m = None
         self.progress = 0.
         self.previous = self.heading = None
@@ -69,6 +72,34 @@ class CourseController:
         self.speed = speed
         self.previous = current
 
+    def observe_finish_lane(self, gap):
+        # Use only rows with both inner yellow and right white markings.
+        # The crosswalk beyond the stop bar is not part of the approach lane.
+        samples = [(x, right + width/2) for x, right, width in gap.right_stripe
+                   if np.isfinite(width) and (self.line is None or x < self.line - .4)]
+        if len(samples) < 6:
+            return
+        x, centre = np.asarray(samples).T
+        if np.ptp(x) < 1.5:
+            return
+        slope, intercept = np.polyfit(x, centre, 1)
+        if abs(slope) > .45 or np.max(abs(centre - slope*x - intercept)) > .15:
+            return
+        self.remember_finish_lane(slope, intercept)
+
+    def remember_finish_lane(self, slope, intercept):
+        self.finish_lane_heading = self.heading + atan2(slope, 1.)
+        left = np.array([-sin(self.heading), cos(self.heading)])
+        self.finish_lane_point = self.local_position + intercept*left
+        self.finish_lane_seen_m = self.progress
+
+    def finish_lane_errors(self):
+        if self.finish_lane_point is None or self.progress - self.finish_lane_seen_m > 12.:
+            return None
+        normal = np.array([-sin(self.finish_lane_heading), cos(self.finish_lane_heading)])
+        offset = (self.finish_lane_point - self.local_position) @ normal
+        return offset, wrap(self.finish_lane_heading - self.heading)
+
     def observe_finish_bar(self):
         # Only the outbound straight after the last turn leads to the finish.
         if self.turn_index != len(course.TURNS) or self.line is None or not 2. < self.line < 18.:
@@ -92,6 +123,8 @@ class CourseController:
         if self.heading is None:
             return
         self.observe_finish_bar()
+        if self.turn_index == len(course.TURNS) and gap is not None:
+            self.observe_finish_lane(gap)
         if gap is not None and gap.local_road_plane:
             self.last_grade_distance = self.progress
         if not self.turn_active and self.turn_index < len(course.TURNS):
@@ -179,12 +212,27 @@ class CourseController:
                       and self.lane is not None)
         exit_observed = lane_found and abs(remaining) < .60
         follow_exit_borders = protected_left or self.turn_sign < 0 or turn_size < pi/2
-        if protected_left and self.progress < self.approach_paint_end_m + 1.25:
+        final_lane = None
+        if self.turn_index == 8 and abs(remaining) < .55 and gap is not None:
+            # A continuous right edge fixes the lane centre even before the
+            # yellow stripe resumes on the far side of the crossing.
+            self.observe_finish_lane(gap)
+            if self.finish_lane_seen_m != self.progress:
+                _, centres = gap.through_lane(2*self.turn_view.half_width)
+                if centres is not None:
+                    slope, intercept = np.polyfit(centres[:, 0], centres[:, 1], 1)
+                    self.remember_finish_lane(slope, intercept)
+            final_lane = self.finish_lane_errors()
+        if final_lane is not None:
+            offset, heading_error = final_lane
+            self.turn_angle = float(np.clip(1.1*heading_error + atan2(offset, 3.), -.38, .38))
+            self.turn_view.last_angle = self.turn_angle
+        elif protected_left and self.progress < self.approach_paint_end_m + 1.25:
             # Keep our lane until the rear axle clears the measured paint tip.
             approach = self.visual_angle if self.visual_angle is not None else -rotated
             self.turn_angle = self.turn_view.choose(0., None, overlay,
                                                     approach_angle=float(np.clip(approach, -.1, .1)))
-        elif exit_observed and follow_exit_borders:
+        elif exit_observed and follow_exit_borders and self.turn_index != 8:
             # Once facing the receiving lane use its measured two borders.
             # The intersection planner can otherwise keep favouring straight
             # travel on the wide pavement while straddling the centreline.
@@ -197,6 +245,7 @@ class CourseController:
                                                     right_turn=self.turn_sign < 0, fit_left_arc=protected_left,
                                                     use_far_kerb=self.turn_index == 1,
                                                     wait_for_opening=self.turn_index in (0, 2, 3),
+                                                    check_exit_corridor=self.turn_index == 8,
                                                     opening_lead=.8 if self.turn_index == 2 else 0.)
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
         if follow_exit_borders:
@@ -237,7 +286,7 @@ class CourseController:
             if gap < 5. and distance <= 5.:
                 self.crossed_until = self.progress + 12.
         elif self.light in ('red', 'yellow'):
-            self.wait = True
+            self.wait = course.RIGHT_TURN_AT_SIGNAL.get(station) != self.turn_index
         if self.wait:
             if station == course.SIGNAL_METRES[0] and self.progress < .5:
                 return 0.
@@ -254,23 +303,33 @@ class CourseController:
         remaining = course.FINISH_M - self.progress
         if self.done:
             return 0., 0.
+        alignment = self.finish_lane_errors() if self.turn_index == len(course.TURNS) else None
         room = self.finish_room
         if room is not None:
             if room <= max(.15, .10*self.speed**2 + .10*abs(self.speed)):
-                if abs(self.speed) < .15 and room <= .2:
+                centred = alignment is not None and abs(alignment[0]) <= .30 and abs(alignment[1]) <= np.deg2rad(6.)
+                if abs(self.speed) < .15 and -.5 <= room <= .2 and centred:
                     self.finished_at = monotonic()
                     self.done = True
                 return 0., 0.
-            finish_speed = min(3., max(.65, .55*room))
+            finish_speed = min(FINISH_APPROACH_SPEED, max(.65, .55*room))
         else:
             # The odometer only locates the search area. Approach slowly if
             # the stop bar is still ahead at the nominal finish distance.
             if remaining < -25.:
                 return 0., 0.
-            finish_speed = max(1.2, .4*remaining)
+            finish_speed = (FINISH_APPROACH_SPEED if self.turn_index == len(course.TURNS)
+                            else max(1.2, .4*remaining))
         if self.turn_active:
             angle = self.turn_angle
             speed = TURN_SPEED
+        elif alignment is not None:
+            offset, heading_error = alignment
+            angle = float(np.clip(1.1*heading_error + atan2(offset, 3.), -.32, .32))
+            speed = FINISH_APPROACH_SPEED
+            if overlay is not None:
+                overlay.entry_path = None
+                overlay.selected = [(4., (offset + 4.*sin(heading_error))/max(.1, cos(heading_error)))]
         elif self.at_divided_crossing():
             angle, speed = self.divided_angle, 3.0
             if overlay is not None:

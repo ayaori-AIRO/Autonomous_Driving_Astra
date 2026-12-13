@@ -73,7 +73,7 @@ def test_second_signal_targets_the_offset_lane_to_the_right_of_the_median():
     assert c.drive() == (0., 0.)
 
 
-def test_fourth_stop_rejects_early_bar_but_brakes_without_paint_on_red():
+def test_fourth_stop_rejects_early_bar_and_turns_on_yellow():
     c = CourseController()
     c.progress, c.turn_index, c.heading = 711.5, 2, 0.
     c.visual_angle, c.light, c.line = .1, 'green', 3.2
@@ -81,12 +81,12 @@ def test_fourth_stop_rejects_early_bar_but_brakes_without_paint_on_red():
     assert c.approach_heading is None and c.drive()[1] == .1
 
     c.progress = course.SIGNAL_METRES[3] - 6.
-    c.light, c.line = 'red', None
-    assert c.drive()[0] == 0.
+    c.light, c.line = 'yellow', None
+    assert c.drive()[0] > 0.
 
 
-@pytest.mark.parametrize('station', course.SIGNAL_METRES[1:])
-def test_red_approach_keeps_camera_distance_until_green(station):
+def test_red_approach_keeps_camera_distance_until_green():
+    station = course.SIGNAL_METRES[1]
     c = CourseController()
     c.progress = station - 9.
     c.light, c.line, c.speed = 'red', 7., 1.5
@@ -102,7 +102,7 @@ def test_red_approach_keeps_camera_distance_until_green(station):
 
 def test_fast_red_approach_brakes_before_slow_one():
     c = CourseController()
-    c.progress = course.SIGNAL_METRES[2] - 8.
+    c.progress = course.SIGNAL_METRES[1] - 8.
     c.light, c.line, c.speed = 'red', 8., 8.
     assert c.signal_speed(8.) == 0.
     c.speed = 2.
@@ -114,7 +114,12 @@ def test_finish_waits_for_confirmed_camera_line_and_actual_stop():
     c.progress = course.FINISH_M
     c.visual_angle = .01
     c.light = 'red'
-    assert c.drive()[0] > 0 and not c.done
+    c.heading = 0.
+    from astra_driver.vision import LaneGap
+    gap = LaneGap()
+    gap.right_stripe = [(x, -1.65, 3.3) for x in np.linspace(3., 8., 20)]
+    c.observe_finish_lane(gap)
+    assert c.drive()[0] == 3.0 and not c.done
     c.line = 10.
     c.observe_finish_bar()
     assert c.finish_room is None
@@ -122,8 +127,32 @@ def test_finish_waits_for_confirmed_camera_line_and_actual_stop():
     assert c.finish_room == pytest.approx(6.95)
     c.line = None
     c.observe_finish_bar()
-    c.progress += 7.
+    c.progress += 4.
+    assert 0. < c.drive()[0] < 3.
+    c.progress += 3.
     c.speed = 1.
     assert c.drive() == (0., 0.) and not c.done
     c.speed = 0.
+    c.local_position[1] = .55
+    assert c.drive() == (0., 0.) and not c.done
+    c.local_position[1] = 0.
     assert c.drive() == (0., 0.) and c.done
+
+@pytest.mark.parametrize('signal,turn', [(2, 0), (3, 2), (4, 3), (5, 8)])
+@pytest.mark.parametrize('active', [False, True])
+def test_signalled_right_turn_can_proceed_on_all_colours(signal, turn, active):
+    c = CourseController()
+    c.progress = course.SIGNAL_METRES[signal] - 3.
+    c.turn_index, c.turn_active = turn, active
+    c.turn_angle = c.visual_angle = -.1
+    for c.light in ('yellow', 'red', 'green'):
+        speed, angle = c.drive()
+        assert speed > 0. and angle == -.1 and not c.wait
+
+
+@pytest.mark.parametrize('station', course.SIGNAL_METRES[:2])
+def test_straight_signal_waits_on_yellow(station):
+    c = CourseController()
+    c.progress = station - 3.
+    c.light = 'yellow'
+    assert c.signal_speed(3.) == 0. and c.wait

@@ -154,16 +154,17 @@ def test_fourth_turn_can_start_while_third_still_waits_for_nearer_pavement():
     assert view.corner_open and angle < -.12
 
 
-def test_fifth_stop_line_waits_until_the_right_side_opens():
+@pytest.mark.parametrize("turn_index", [0, 3, 8], ids=["signal3", "signal5", "signal6"])
+def test_right_turn_uses_its_intersection_clearance_check(turn_index):
     from unittest.mock import patch
 
     c = CourseController()
-    c.turn_index = 3
-    c.progress, c.heading = TURNS[3][0], 0.
+    c.turn_index = turn_index
+    c.progress, c.heading = TURNS[turn_index][0], 0.
     with patch.object(c.turn_view, 'choose', return_value=0.) as choose:
         c.observe_turn(np.zeros((240, 320, 3), np.uint8))
     assert c.turn_active
-    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=True, opening_lead=0., fit_left_arc=False, use_far_kerb=False)
+    assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=turn_index != 8, check_exit_corridor=turn_index == 8, opening_lead=0., fit_left_arc=False, use_far_kerb=False)
 
 
 @pytest.mark.parametrize("index", [1, 4])
@@ -308,3 +309,66 @@ def test_crossroads_left_holds_heading_before_side_road_opens():
     view = observed_view(abs(Y) < 2.)
     assert abs(view.choose(np.pi/2, None, fit_left_arc=True)) < .05
     assert view.crossing_lane_point is None
+
+
+@pytest.mark.parametrize("centreline", [5., 6., 8.])
+def test_final_right_turn_clears_inside_kerb_and_receiving_centreline(centreline):
+    view = TurnView()
+    x, y, heading = -3., 0., 0.
+    step = .1
+    lengths, sides = np.meshgrid(np.linspace(-2.05, 2.05, 15), np.linspace(-.875, .875, 9))
+    for _ in range(240):
+        c, s = np.cos(heading), np.sin(heading)
+        world_x, world_y = x + c*X - s*Y, y + s*X + c*Y
+        exit_road = (world_x > 1.) & (world_x < centreline + 4.) & (world_y <= 0.)
+        view.grid[:] = np.where((abs(world_y) < 2.) | exit_road, 1, -1)
+        view.yellow[:] = (abs(world_x - centreline) < .14) & (world_y < -3.)
+        view.pose = np.array([x, y, heading])
+        view.seen_position = view.pose[:2].copy()
+        view.seen_at = monotonic()
+        view.last_seen.fill(view.seen_at - view.epoch)
+
+        # Measure actual footprint in this synthetic junction after each command.
+        body_x, body_y = x + c*lengths - s*sides, y + s*lengths + c*sides
+        assert np.all((body_x > 1.) | (body_y > -2.))
+        assert np.all(body_x[body_y < -3.] < centreline - .14)
+        if y < -9.:
+            return
+        angle = view.choose(-np.pi/2 - heading, None, right_turn=True, check_exit_corridor=True)
+        assert angle is not None
+        delta = step*np.tan(angle)/2.5
+        x += step*np.cos(heading + delta/2) + 1.25*(np.cos(heading + delta) - c)
+        y += step*np.sin(heading + delta/2) + 1.25*(np.sin(heading + delta) - s)
+        heading += delta
+    pytest.fail("vehicle did not enter the exit lane")
+
+
+def test_final_exit_uses_right_edge_across_unpainted_gap():
+    from unittest.mock import patch
+    from astra_driver.vision import LaneGap
+
+    control = CourseController()
+    control.turn_index, control.turn_active, control.turn_sign = 8, True, -1
+    control.entry_heading, control.heading = 0., -np.pi/2
+    control.progress = TURNS[8][0] + 15.
+    gap = LaneGap()
+    # Vehicle is on the projected centreline. The continuous outer stripe
+    # puts the centre of the correct lane well to its right.
+    gap.right_stripe = [(d, -3.2, np.nan) for d in np.linspace(8., 3., 25)]
+    frame = np.zeros((240, 320, 3), np.uint8)
+    with patch.object(control.turn_view, 'update'):
+        control.observe_turn(frame, gap=gap)
+    assert control.turn_active and control.turn_angle < -.2
+    assert control.finish_lane_errors()[0] == pytest.approx(-1.55)
+
+
+def test_final_turn_can_begin_gently_before_the_kerb_is_alongside():
+    approach = abs(Y) < 2.
+    exit_road = (X > 2.5) & (X < 10.5) & (Y < 0.)
+    view = observed_view(approach | exit_road)
+    view.yellow[:] = (abs(X - 6.5) < .14) & (Y < -3.)
+    angle = view.choose(-np.pi/2, None, right_turn=True, check_exit_corridor=True)
+    assert -.2 < angle < -.05
+
+    closed = observed_view(approach)
+    assert abs(closed.choose(-np.pi/2, None, right_turn=True, check_exit_corridor=True)) < .05

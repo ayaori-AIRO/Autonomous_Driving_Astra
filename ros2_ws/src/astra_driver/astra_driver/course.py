@@ -19,3 +19,6 @@ FINISH_M = 2863.0
 
 # Approximate stop-line neighbourhoods observed in the same lap.
 SIGNAL_METRES = (4., 50., 297., 754., 1732., 2804.)
+
+# Stop-line station -> corresponding index in TURNS for signalled right turns.
+RIGHT_TURN_AT_SIGNAL = dict(zip(SIGNAL_METRES[2:], (0, 2, 3, 8)))

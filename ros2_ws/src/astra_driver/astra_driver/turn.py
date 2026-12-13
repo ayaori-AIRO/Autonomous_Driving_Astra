@@ -319,7 +319,7 @@ class TurnView:
         normal = np.array([-tangent[1], tangent[0]])
         # Cast parallel rays across the receiving road. Require asphalt before
         # the lip and continuous non-road beyond it on several adjacent rays.
-        distances = np.arange(-3., 18., CELL)
+        distances = np.arange(-16. if bearing < 0 else -3., 18., CELL)
         edges = []
         for station in stations:
             x, y = station*tangent[:, None] - normal[:, None]*distances
@@ -361,7 +361,7 @@ class TurnView:
         self.crossing_lane_point = self.pose[:2] + offset*(rotation @ normal)
         return target
 
-    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False, opening_lead=0., approach_angle=None, fit_left_arc=False, use_far_kerb=False):
+    def choose(self, remaining, lane_angle, overlay=None, *, right_turn=False, wait_for_opening=False, opening_lead=0., approach_angle=None, fit_left_arc=False, use_far_kerb=False, check_exit_corridor=False):
         """Score short trajectories using camera clearance and the requested exit bearing."""
         if (monotonic() - self.seen_at > 1. or self.pose is None or
                 np.linalg.norm(self.pose[:2] - self.seen_position) > 2.):
@@ -384,19 +384,50 @@ class TurnView:
             exit_target = self.crossroads_exit_lane(remaining, known, exit_line)
             if exit_target is None:
                 approach_angle = float(np.clip(remaining - np.pi/2, -.1, .1))
+        if check_exit_corridor and exit_target is None:
+            exit_target = self.far_exit_lane(remaining, known, stations=(4., 5., 6., 7., 8., 9.))
+        if check_exit_corridor and exit_target is not None:
+            # The yellow stripe starts beyond the crosswalk. Carry the measured
+            # outbound lane backwards through the unpainted part of the turn.
+            n, offset = exit_target
+            corner_margin = offset + self.half_width
+        else:
+            corner_margin = None
         angles = np.linspace(-.58,.58,31)
+        command = angles
+        entry_curvature = 0.
+        lead = np.zeros((len(angles), 1))
+        if check_exit_corridor and remaining < -.55:
+            # A corner can require advancing a little before applying lock.
+            # Score the entire manoeuvre but execute only its first command.
+            # Include a gentle initial bend so the vehicle can begin rounding
+            # the corner while its rear axle still needs kerb clearance.
+            delays = np.array([0., 1., 2., 3., 1., 2., 3.])
+            entry_angle = np.repeat([0., 0., 0., 0., -.12, -.12, -.12], len(angles))
+            entry_curvature = np.tan(entry_angle[:, None]) / 2.5
+            lead = np.repeat(delays, len(angles))[:, None]
+            angles = np.tile(angles, len(delays))
+            command = np.where(lead[:, 0] > 0., entry_angle, angles)
         curvature = np.tan(angles[:,None]) / 2.5
         travel = np.arange(1., 10., .4)
-        arc = np.broadcast_to(travel,(len(angles),len(travel))).copy()
-        aligned = curvature[:,0]*remaining > 1e-4
-        arc[aligned] = np.minimum(arc[aligned], (remaining / curvature[aligned]))
+        bend_travel = np.maximum(travel - lead, 0.)
+        arc = bend_travel.copy()
+        remaining_bend = remaining - (entry_curvature * lead)[:, 0]
+        aligned = curvature[:,0]*remaining_bend > 1e-4
+        arc[aligned] = np.minimum(arc[aligned], (remaining_bend[aligned, None] / curvature[aligned]))
         if abs(remaining) < .6 and (right_turn or exit_line is not None):
             # Allow a lateral correction on the exit even after reaching its
             # bearing. A steering command needs a real arc before straightening.
-            arc = np.minimum(travel, np.maximum(arc, 3.))
-        yaw = curvature * arc
-        x = arc*np.sinc(yaw/np.pi) - 1.25 + (travel-arc)*np.cos(yaw)
-        y = .5*arc*yaw*np.sinc(yaw/(2*np.pi))**2 + (travel-arc)*np.sin(yaw)
+            arc = np.minimum(bend_travel, np.maximum(arc, 3.))
+        entry = np.minimum(travel, lead)
+        entry_yaw = entry_curvature * entry
+        bend_yaw = curvature * arc
+        yaw = entry_yaw + bend_yaw
+        chord = arc * np.sinc(bend_yaw/(2*np.pi))
+        x = (entry*np.sinc(entry_yaw/np.pi) - 1.25 + chord*np.cos(entry_yaw + .5*bend_yaw)
+             + (bend_travel-arc)*np.cos(yaw))
+        y = (.5*entry*entry_yaw*np.sinc(entry_yaw/(2*np.pi))**2
+             + chord*np.sin(entry_yaw + .5*bend_yaw) + (bend_travel-arc)*np.sin(yaw))
         # Assess both sides at the front, centre and rear, in the visible or
         # recently observed corridor. Immediately under the vehicle is blind.
         worst = np.full_like(x, 3.)
@@ -409,6 +440,15 @@ class TurnView:
             along = X[painted]*tangent[0] + Y[painted]*tangent[1]
         else:
             along = np.empty(0)
+        if check_exit_corridor:
+            # Count the outer painted edge as well as the pavement itself.
+            # Leave zebra stripes traversable. A signed distance ranks paths
+            # even when the current footprint already touches an edge.
+            recent = self.last_seen > monotonic() - self.epoch - 3.
+            kerb = recent & ((self.grid == -1) | (self.grid == 2))
+            kerb_distance = CELL * (cv2.distanceTransform((~kerb).astype('B'), cv2.DIST_L2, 3)
+                                    - cv2.distanceTransform(kerb.astype('B'), cv2.DIST_L2, 3))
+            kerb_margin = np.full_like(x, np.inf)
         for longitudinal in (-.8, 1.25, 3.3):
             for lateral in (-.875, .875):
                 cx = x + longitudinal*np.cos(yaw) - lateral*np.sin(yaw)
@@ -416,11 +456,19 @@ class TurnView:
                 col = np.clip(np.rint(cx/CELL + ORIGIN[0]).astype(int),0,COLS-1)
                 row = np.clip(np.rint(cy/CELL + ORIGIN[1]).astype(int),0,ROWS-1)
                 observed = known[row,col]
+                if check_exit_corridor:
+                    kerb_margin = np.minimum(kerb_margin, kerb_distance[row, col])
                 if along.size:
                     station = cx*tangent[0] + cy*tangent[1]
                     beside_paint = (station >= along.min()) & (station <= along.max())
                     margin = offset + self.half_width - (cx*normal[0] + cy*normal[1])
                     line_margin = np.minimum(line_margin, np.where(beside_paint, margin, np.inf))
+                if corner_margin is not None:
+                    # Apply the projected boundary as the car enters the exit;
+                    # the approach itself can lie outside that extrapolation.
+                    toward_exit = cx*n[1] - cy*n[0]
+                    margin = corner_margin - cx*n[0] - cy*n[1]
+                    line_margin = np.minimum(line_margin, np.where(toward_exit > 2., margin, np.inf))
                 evidence += observed
                 worst = np.minimum(worst,np.where(observed, clearance[row,col], 2.))
         acceptable = (evidence[:,travel<=5].sum(axis=1) >= 9)
@@ -430,7 +478,7 @@ class TurnView:
                  - 5 * np.mean(worst < .12,axis=1)
                  - 2 * np.mean((worst < .12)[:,travel<=5],axis=1)
                  - 1.2 * abs(wrap(remaining-yaw[:,-1]))
-                 - .5 * abs(angles-self.last_angle)
+                 - .5 * abs(command-self.last_angle)
                  - .10 * np.mean(6-evidence,axis=1))
         if exit_line is not None:
             normal, offset = exit_line
@@ -439,6 +487,9 @@ class TurnView:
             # Far paint can be visible across an intersection before near-field
             # lane pairs appear. Reward merging on the correct side of it.
             score -= 1.4 * np.mean(np.minimum(centre_error[:,travel>6], 8.),axis=1)
+        if check_exit_corridor and exit_target is not None:
+            lateral_error = (x + 1.25*np.cos(yaw))*n[0] + (y + 1.25*np.sin(yaw))*n[1] - offset
+            score -= 2.5*np.mean(np.abs(lateral_error[:, travel > 6.]), axis=1)
         if fit_left_arc and exit_target is not None and remaining > .45:
             # Match the arc to the receiving lane. While it is still far
             # ahead, cross straight before bending into the outbound lane.
@@ -470,6 +521,29 @@ class TurnView:
                 self.corner_open = True
             else:
                 acceptable &= abs(angles) <= .12
+        if check_exit_corridor and np.any(acceptable):
+            # Evaluate both hazards on the SAME steering arc before preferring
+            # one for its heading. Do not discard an early safe turn merely
+            # because the entire patch beside the front axle is not open yet.
+            margin = np.minimum(kerb_margin.min(axis=1), line_margin.min(axis=1))
+            # A straight path can have generous clearance simply because it
+            # never enters the exit. Prefer a clear arc that reaches the paint
+            # when both the opening and the receiving centreline are visible.
+            enters_exit = acceptable & np.isfinite(line_margin.min(axis=1)) & (margin >= CELL)
+            if np.any(enters_exit):
+                acceptable = enters_exit
+            best_margin = np.max(margin[acceptable])
+            score += 2. * np.minimum(margin, .75)
+            # Among clear paths, favour making progress into the bend in the
+            # first three metres instead of postponing all steering to the end.
+            if remaining < -.55:
+                score -= 2.5*np.abs(remaining - yaw[:, travel <= 3.].mean(axis=1))
+            acceptable &= margin >= min(.35, best_margin)
+            # Preserve space for the inside rear wheel as it cuts across the
+            # front-wheel track. Prefer this extra buffer when achievable.
+            rear_room = acceptable & (kerb_margin.min(axis=1) >= .60)
+            if rear_room.any():
+                acceptable = rear_room
         clear = acceptable & np.all(worst[:,travel<=6] >= .10,axis=1)
         if np.any(clear):
             acceptable = clear
@@ -492,5 +566,5 @@ class TurnView:
             end_x = x[acceptable, -1] + 1.25*np.cos(yaw[acceptable, -1])
             end_y = y[acceptable, -1] + 1.25*np.sin(yaw[acceptable, -1])
             overlay.candidates.extend(zip(end_x, end_y))
-        self.last_angle = float(angles[np.argmax(score)])
+        self.last_angle = float(command[np.argmax(score)])
         return self.last_angle
