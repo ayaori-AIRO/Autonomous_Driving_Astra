@@ -1,4 +1,5 @@
 """Local, camera-built road grid for intersection turns. Coordinates in metres."""
+from collections import deque
 import math
 from time import monotonic
 
@@ -70,6 +71,8 @@ class TurnView:
         self.half_width = 1.65
         self.corner_open = False
         self.crossing_lane_point = None
+        self.island_median_points = deque(maxlen=24)
+        self.island_exit_line = None
 
     def update(self, rgb, pitch, position, heading):
         pose = np.r_[position, heading]
@@ -379,6 +382,86 @@ class TurnView:
             drift = (point - self.crossing_lane_point) @ normal
             if abs(drift) < .65:
                 self.crossing_lane_point += .12*drift*normal
+
+    def observe_island_median(self, rgb, depth_mm, bearing):
+        """Locate the yellow exit stripe beyond the islands in front-camera depth."""
+        h, w = depth_mm.shape
+        top = int(.43*h)
+        hsv = cv2.cvtColor(rgb[top:], cv2.COLOR_RGB2HSV)
+        rows, cols = np.nonzero(cv2.inRange(hsv, (16, 60, 14), (40, 255, 255)))
+        rows += top
+        z = depth_mm[rows, cols].astype(float)*.001
+        down = (rows-h/2)/(w/2)
+        tilt = math.radians(5.)
+        x = 1.4 + z*(math.cos(tilt)-down*math.sin(tilt))
+        y = z*(w/2-cols)/(w/2)
+        height = 1.2 - z*(math.sin(tilt)+down*math.cos(tilt))
+        along = x*math.cos(bearing) + y*math.sin(bearing)
+        across = -x*math.sin(bearing) + y*math.cos(bearing)
+        if abs(bearing) < .70:
+            # Once facing the exit, nearby paint gives a more precise line
+            # than the distant, partly occluded median seen on the approach.
+            near = (z > 1.) & (abs(height) < 1.) & (along > 2.) & (along < 10.) & (abs(across) < 4.)
+            forward, lateral = along[near], across[near]
+            stations, counts = np.unique(np.floor(forward/.5), return_counts=True)
+            samples = []
+            for station in stations[counts >= 3]:
+                at_station = (forward >= station*.5) & (forward < (station+1)*.5)
+                samples.append((np.median(forward[at_station]), np.quantile(lateral[at_station], .25)))
+            if len(samples) >= 5:
+                u, v = np.array(samples).T
+                slope, intercept = np.polyfit(u, v, 1)
+                if np.ptp(u) >= 2. and abs(slope) < .25 and np.max(abs(v-slope*u-intercept)) < .28:
+                    heading = self.pose[2] + bearing
+                    normal = np.array([-math.sin(heading), math.cos(heading)])
+                    self.island_exit_line = (self.pose[:2] + intercept*normal, heading + math.atan(slope))
+            return
+        valid = (z > 2.) & (z < 34.) & (abs(height) < 2.) & (along > 4.) & (along < 26.)
+        across = across[valid]
+        stations = np.floor(along[valid]/.5).astype(int)
+        # The incoming longitudinal stripe, a lamp, and a few isolated yellow
+        # pixels cannot supply a continuous stripe along the requested branch.
+        best_support, offset = 0, None
+        for band in np.unique(np.rint(across/.3)):
+            near = abs(across-band*.3) < .43
+            occupied = np.unique(stations[near])
+            for run in np.split(occupied, np.flatnonzero(np.diff(occupied) > 2)+1):
+                if len(run) < 5 or len(run) <= best_support or run[-1]-run[0] < 5:
+                    continue
+                support = near & (stations >= run[0]) & (stations <= run[-1])
+                if support.sum() >= 12:
+                    best_support, offset = len(run), np.median(across[support])
+        if offset is not None:
+            angle = self.pose[2] + bearing
+            normal = np.array([-math.sin(angle), math.cos(angle)])
+            point = self.pose[:2] + offset*normal
+            self.island_median_points.append(point)
+
+    def island_lane_angle(self, remaining):
+        """Fit a left arc from the approach to the measured outbound lane."""
+        if self.island_exit_line is not None:
+            point, heading = self.island_exit_line
+            normal = np.array([-math.sin(heading), math.cos(heading)])
+            centre = (point-self.pose[:2]) @ normal - 1.65
+            return float(np.clip(wrap(heading-self.pose[2]) + math.atan2(centre, 3.5), -.43, .43))
+        if len(self.island_median_points) < 3:
+            return None
+        angle = self.pose[2] + remaining
+        normal = np.array([-math.sin(angle), math.cos(angle)])
+        offsets = (np.array(self.island_median_points)-self.pose[:2]) @ normal
+        median = np.median(offsets)
+        if np.count_nonzero(abs(offsets-median) < 1.) < 3:
+            return None
+        # Use a metric lane half-width with the metric depth observations.
+        # A flat-ground pixel projection shrinks the width in this junction.
+        centre = median - 1.65
+        if remaining <= .5:
+            return float(np.clip(remaining + math.atan2(centre, 3.5), -.43, .43))
+        bend = 1.-math.cos(remaining)
+        distance = 1.25*math.sin(remaining) - centre
+        if remaining > 1.48 and distance > 7.5*bend + .5:
+            return float(np.clip(remaining-math.pi/2, -.10, .10))
+        return float(np.clip(math.atan2(2.5*bend, max(.1, distance-.45*bend)), 0., .52))
 
     def crossroads_exit_lane(self, bearing, known, exit_line):
         """Track the receiving lane across the unpainted centre of a four-way junction."""

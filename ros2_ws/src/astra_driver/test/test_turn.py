@@ -167,7 +167,7 @@ def test_right_turn_uses_its_intersection_clearance_check(turn_index):
     assert choose.call_args.kwargs == dict(right_turn=True, wait_for_opening=turn_index in (0, 3), check_exit_corridor=turn_index in (6, 8), opening_lead=0., fit_left_arc=False, use_far_kerb=False)
 
 
-@pytest.mark.parametrize("index", [1, 4, 5])
+@pytest.mark.parametrize("index", [1, 4, 5, 7])
 def test_left_turn_tracks_longitudinal_paint_tip_past_camera_blind_spot(index):
     from unittest.mock import patch
 
@@ -252,7 +252,7 @@ def test_oblique_exit_uses_measured_heading_and_metric_lane_offset(sign):
     assert centre == pytest.approx(1.2 - view.half_width, abs=.12)
 
 
-@pytest.mark.parametrize("turn_index,heading", [(4, 70.), (5, 45.), (6, -45.)])
+@pytest.mark.parametrize("turn_index,heading", [(4, 70.), (5, 45.), (6, -45.), (7, 70.)])
 def test_turn_reacquires_paired_exit_borders(turn_index, heading):
     c = CourseController()
     c.turn_index = turn_index
@@ -423,3 +423,50 @@ def test_oblique_right_follows_straight_entry_edge_until_it_bends():
     assert gap.straight_right_edge(0., 1.08) is None
     gap.right_stripe = gap.right_stripe[:3]
     assert gap.straight_right_edge(0., 1.08) is None
+
+
+def test_island_turn_tracks_dim_exit_median_across_unmarked_pavement():
+    view = TurnView()
+    view.pose = np.zeros(3)
+    rows, cols = np.indices((480, 640))
+    tilt = np.deg2rad(5.)
+    down = (rows-240.)/320.
+    z = 1.2/np.maximum(.001, np.sin(tilt)+down*np.cos(tilt))
+    x = 1.4 + z*(np.cos(tilt)-down*np.sin(tilt))
+    y = z*(320.-cols)/320.
+    depth = np.minimum(65535, z*1000).astype('uint16')
+    rgb = np.full((480, 640, 3), 24, np.uint8)
+    rgb[(x < 14.) & (abs(y-1.5) < .12)] = (50, 46, 8)
+    for _ in range(3):
+        view.observe_island_median(rgb, depth, np.pi/2)
+    assert view.island_lane_angle(np.pi/2) is None
+
+    # The dim transverse paint beyond the island is visible on the left branch.
+    rgb[(abs(x-13.) < .22) & (y > 4.) & (y < 11.)] = (50, 46, 8)
+    for _ in range(3):
+        view.observe_island_median(rgb, depth, np.pi/2)
+    assert abs(view.island_lane_angle(np.pi/2)) < .05
+    view.pose[0] = 9.
+    view.observe_island_median(rgb, np.zeros_like(depth), np.pi/2)
+    assert .3 < view.island_lane_angle(np.pi/2) < .52
+    view.pose = np.array([14.65, 10., np.pi/2])
+    assert abs(view.island_lane_angle(0.)) < .1
+
+
+def test_island_exit_uses_near_paint_to_correct_lateral_drift():
+    view = TurnView()
+    view.pose = np.zeros(3)
+    rows, cols = np.indices((480, 640))
+    tilt = np.deg2rad(5.)
+    down = (rows-240.)/320.
+    z = 1.2/np.maximum(.001, np.sin(tilt)+down*np.cos(tilt))
+    y = z*(320.-cols)/320.
+    rgb = np.full((480, 640, 3), 24, np.uint8)
+    # Aligned with the exit but only half a metre to the right of its median.
+    rgb[(abs(y-.5) < .10) & (z > 3.) & (z < 9.)] = (50, 46, 8)
+    depth = np.minimum(65535, z*1000).astype('uint16')
+    view.observe_island_median(rgb, depth, 0.)
+    assert view.island_lane_angle(0.) < -.2
+    view.pose[1] -= 1.2
+    view.observe_island_median(rgb, np.zeros_like(depth), 0.)
+    assert abs(view.island_lane_angle(0.)) < .05

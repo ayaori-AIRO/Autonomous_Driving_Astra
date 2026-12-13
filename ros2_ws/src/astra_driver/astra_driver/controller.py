@@ -150,7 +150,11 @@ class CourseController:
         # opening shrinks downhill and the planner keeps selecting straight.
         local_turn = self.turn_active and self.turn_on_grade
         self.turn_view.update(rgb, 0. if local_turn else self.pitch, self.local_position, self.heading)
-        protected_left = self.turn_index in (1, 4)
+        island_turn = self.turn_index == 7
+        if (island_turn and depth_mm is not None and not self.turn_active
+                and abs(self.progress-course.TURNS[7][0]) < 15.):
+            self.turn_view.observe_island_median(rgb, depth_mm, pi/2)
+        protected_left = self.turn_index in (1, 4, 7)
         guard_entry_paint = protected_left or self.turn_index == 5
         if (guard_entry_paint and abs(self.progress - course.TURNS[self.turn_index][0]) <= 12.
                 and (not self.turn_active or abs(wrap(self.heading-self.entry_heading)) < .15)):
@@ -230,6 +234,11 @@ class CourseController:
                       and self.lane is not None)
         exit_observed = lane_found and abs(remaining) < .60
         follow_exit_borders = protected_left or self.turn_sign < 0 or turn_size < pi/2
+        island_angle = None
+        if island_turn:
+            if depth_mm is not None and (abs(rotated) < .65 or abs(remaining) < .70):
+                self.turn_view.observe_island_median(rgb, depth_mm, remaining)
+            island_angle = self.turn_view.island_lane_angle(remaining)
         entry_steer = None
         if self.turn_index == 6 and gap is not None and abs(rotated) < .30:
             entry_steer = gap.straight_right_edge(rotated, self.turn_view.half_width)
@@ -268,6 +277,8 @@ class CourseController:
             # travel on the wide pavement while straddling the centreline.
             self.turn_angle = self.visual_angle
             self.turn_view.last_angle = self.turn_angle
+        elif island_angle is not None:
+            self.turn_angle = self.turn_view.last_angle = island_angle
         else:
             if lane_found and self.turn_sign > 0 and not protected_left:
                 remaining = float(np.clip(remaining, -.35, .35))
