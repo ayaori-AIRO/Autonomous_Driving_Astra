@@ -282,3 +282,15 @@ def test_stop_bar_on_road_sloping_with_vehicle():
     lateral = (160-col)*depth/160
     road[(forward >= 7.) & (forward < 7.4) & (abs(lateral) < 1.4)] = 255
     assert measure(road, pitch=.15)[1] == pytest.approx(7., abs=.2)
+
+
+def test_low_contrast_yellow_and_white_paint_remain_visible_in_glare():
+    import numpy as np
+
+    rgb = np.full((240, 320, 3), (105, 107, 112), np.uint8)
+    rgb[130:, 115:119] = (182, 180, 155)  # desaturated yellow
+    rgb[130:, 215:219] = (153, 155, 160)  # shaded right stripe
+    rgb[130:, 70:100] = (222, 223, 224)  # neutral reflection
+    _, _, _, yellow, white, *_ = measure(rgb, school=True)
+    assert yellow[170, 117] and white[170, 217]
+    assert not yellow[170, 84] and not white[170, 170]

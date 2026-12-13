@@ -5,7 +5,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
-from .vision import asphalt_mask
+from .vision import asphalt_mask, sunlit_yellow
 
 
 # Column increases forward; row increases to the vehicle's left.
@@ -57,7 +57,8 @@ ENTRY_FOOTPRINT = tuple(_footprint_samples())
 
 
 class TurnView:
-    def __init__(self):
+    def __init__(self, school=False):
+        self.school = school
         self.grid = np.zeros((ROWS, COLS), np.int8)  # 0 unseen, ±1 road/kerb, ±2 kerb paint/interior paint
         self.last_seen = np.full((ROWS, COLS), -10., np.float32)
         self.epoch = monotonic()
@@ -95,7 +96,7 @@ class TurnView:
         bird = cv2.remap(rgb, u.astype('f'), v.astype('f'), cv2.INTER_LINEAR)
         r,g,b = bird.astype(np.int16).transpose(2,0,1)
         # Campus asphalt is cool grey; pavement and grass are warmer.
-        asphalt = asphalt_mask(r, g, b)
+        asphalt = asphalt_mask(r, g, b, self.school)
         paint = ((np.minimum(np.minimum(r,g),b) > 175) &
                  (np.maximum(np.maximum(r,g),b)-np.minimum(np.minimum(r,g),b) < 36))
         # Bridge narrow white zebra/stop stripes only between observed asphalt.
@@ -110,6 +111,8 @@ class TurnView:
         self.seen_at = monotonic()
         self.seen_position = np.array(position)
         self.yellow[:] = visible & (r > 100) & (g > 90) & (b*1.5 < np.minimum(r,g))
+        if self.school:
+            self.yellow |= visible & sunlit_yellow(r, g, b)
         # Interior white paint on a crosswalk is traversable. Retain the
         # painted boundary next to pavement as part of the kerb obstacle.
         pavement = cv2.morphologyEx((visible & ~(paint | asphalt)).astype('B'), cv2.MORPH_OPEN,

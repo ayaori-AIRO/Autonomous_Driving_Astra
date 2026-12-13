@@ -3,12 +3,23 @@ import cv2
 import numpy as np
 
 
-def asphalt_mask(red, green, blue):
+def sunlit_yellow(red, green, blue):
+    return ((np.minimum(red, green) - blue > 18) & (green > 42)
+            & (red >= green*.95) & (green > .65*red))
+
+
+def school_surface(red, green, blue):
+    # Under building shadows the red pavement darkens to about RGB(53, 18, 16).
+    return (red > 30) & (red < 180) & (red > 1.65*green) & (abs(green-blue) < 18)
+
+
+def asphalt_mask(red, green, blue, school=False):
     # Campus asphalt is cool grey; the gutter and sidewalk are warmer.
-    return (blue >= red + 4) & (blue >= green + 2) & (green < 215)
+    road = (blue >= red + 4) & (blue >= green + 2) & (green < 215)
+    return road | school_surface(red, green, blue) if school else road
 
 
-def signal_color(hsv):
+def signal_color(hsv, sunlit=False):
     height, width = hsv.shape[:2]
     dark = cv2.inRange(hsv, (0, 0, 0), (179, 255, 67))
     lamps = []
@@ -28,6 +39,33 @@ def signal_color(hsv):
             region = dark[max(0, y-h//3):y+h+h//3+1, max(0, x-w):min(width, x+2*w)]
             if region.size and region.mean() > 50:
                 lamps.append((w*h, color))
+    if not lamps and sunlit:
+        # Backlit housings can look grey. Validate a bright disc against the
+        # two unlit lenses in the same horizontal red-yellow-green housing.
+        for color, ranges, neighbours in (
+                ('red', ((0, 9), (171, 179)), (1, 2)),
+                ('yellow', ((18, 37),), (-1, 1)),
+                ('green', ((60, 98),), (-2, -1))):
+            mask = np.zeros((int(height*.45), width), np.uint8)
+            for low, high in ranges:
+                mask |= cv2.inRange(hsv[:len(mask)], (low, 76, 205), (high, 255, 255))
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for contour in contours:
+                x, y, w, h = cv2.boundingRect(contour)
+                if min(w, h) < 3 or not .65 < w/h < 1.5 or not width*.22 < x < width*.78:
+                    continue
+                cx, cy = x+w//2, y+h//2
+                radius = max(1, min(w, h)//4)
+                if cy < radius:
+                    continue
+                for spacing in (1.2, 1.5, 1.8, 2.1):
+                    centres = [cx+round(n*w*spacing) for n in neighbours]
+                    if min(centres) < radius or max(centres)+radius >= width:
+                        continue
+                    values = hsv[cy-radius:cy+radius+1, :, 2]
+                    if all(np.median(values[:, c-radius:c+radius+1]) < 115 for c in centres):
+                        lamps.append((w*h, color))
+                        break
     return max(lamps)[1] if lamps else None
 
 
@@ -388,11 +426,33 @@ def lane_steering(paired):
     return float(angles[np.argmax(score)])
 
 
-def measure(rgb, pitch=0., overlay=None, gap=None):
+def measure(rgb, pitch=0., overlay=None, gap=None, *, school=False):
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     yellow = cv2.inRange(hsv, (18, 75, 85), (39, 255, 255))
     white = cv2.inRange(hsv, (0, 0, 195), (179, 62, 255))
     red, green, blue = rgb.astype(np.int16).transpose(2, 0, 1)
-    asphalt = asphalt_mask(red, green, blue)
+    if school:
+        # In backlight paint can lose most of its saturation; glare on grey
+        # asphalt brightens all three channels, yellow retains a blue deficit.
+        height_start = rgb.shape[0]//2
+        yellow[height_start:] |= (
+            sunlit_yellow(red[height_start:], green[height_start:], blue[height_start:]).astype('B') * 255)
+        value = hsv[height_start:, :, 2]
+        contrast = cv2.morphologyEx(value, cv2.MORPH_TOPHAT, np.ones((1, 25), 'B'))
+        white[height_start:] |= ((contrast > 32) & (value > 72) &
+                                 (hsv[height_start:, :, 1] < 65)).astype('B') * 255
+    asphalt = asphalt_mask(red, green, blue, school)
     lane, line, steering, width = ground_markings(yellow, white, pitch, overlay, asphalt, gap)
-    return lane, line, signal_color(hsv), yellow, white, steering, width
+    return lane, line, signal_color(hsv, sunlit=school), yellow, white, steering, width
+
+
+def recover_shaded_paint(rgb):
+    """Compensate for low sun in the road ROI while preserving lamp colours."""
+    h, w = rgb.shape[:2]
+    patch = rgb[2*h//3:7*h//8:4, 2*w//5:3*w//5:4]
+    level = np.median(patch)
+    if level >= 65.:
+        return rgb
+    result = rgb.copy()
+    result[h//2:] = cv2.convertScaleAbs(rgb[h//2:], alpha=min(2.6, 65./max(1., level)))
+    return result

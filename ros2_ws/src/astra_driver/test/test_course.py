@@ -156,3 +156,14 @@ def test_straight_signal_waits_on_yellow(station):
     c.progress = station - 3.
     c.light = 'yellow'
     assert c.signal_speed(3.) == 0. and c.wait
+
+
+def test_first_scenario_turn_tracks_exit_median_with_right_stripe_missing(monkeypatch):
+    c = CourseController(scenario=True)
+    c.progress = course.TURNS[0][0] + 15.
+    c.turn_active, c.turn_sign = True, -1
+    c.entry_heading, c.heading = 0., -1.3
+    monkeypatch.setattr(c.turn_view, 'exit_centre', lambda bearing: (np.array([0., 1.]), -.85))
+    c.observe_turn(np.zeros((240, 320, 3), np.uint8))
+    assert c.visual_angle is None
+    assert c.drive()[1] < -.2

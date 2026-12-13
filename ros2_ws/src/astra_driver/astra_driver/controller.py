@@ -16,7 +16,8 @@ STOP_CLEARANCE_M = 1.0
 
 
 class CourseController:
-    def __init__(self):
+    def __init__(self, scenario=False):
+        self.scenario = scenario
         self.reset()
 
     def reset(self):
@@ -29,7 +30,7 @@ class CourseController:
         self.previous = self.heading = None
         self.speed = self.pitch = 0.
         self.local_position = np.zeros(2)
-        self.turn_view = TurnView()
+        self.turn_view = TurnView(school=self.scenario)
         self.turn_index = self.exit_frames = self.entry_frames = 0
         self.turn_active = self.wait = self.done = False
         self.last_grade_distance = -np.inf
@@ -165,6 +166,20 @@ class CourseController:
                 approach = wrap(self.approach_heading-self.heading) if self.approach_heading is not None else 0.
             self.divided_angle = self.turn_view.divided_lane_angle(
                 overlay, approach, inside_crossing=self.progress >= course.SIGNAL_METRES[1] + 8.)
+            if self.scenario and self.divided_angle is None:
+                # The median can first appear across a change in grade. Check
+                # its visible corridor on the vehicle's local road plane too.
+                local_view = TurnView(school=True)
+                local_view.update(rgb, 0., self.local_position, self.heading)
+                self.divided_angle = local_view.divided_lane_angle(
+                    approach_angle=approach, inside_crossing=self.progress >= course.SIGNAL_METRES[1] + 8.)
+            if (self.scenario and self.divided_angle is None and self.progress > course.SIGNAL_METRES[1] + 12
+                    and self.lane is not None):
+                # Alongside the median the opposite carriageway can leave
+                # view. A measured near-lane centre still guides the exit.
+                self.divided_angle = self.visual_angle
+                if self.divided_angle is None:
+                    self.divided_angle = float(np.clip(atan2(5*self.lane, 4.5**2+self.lane**2), -.35, .35))
         elif not self.turn_active and gap is not None:
             recent = self.progress - self.last_yellow_m < 40.
             measured, centres = gap.through_lane(self.yellow_lane_width if recent else None)
@@ -223,6 +238,13 @@ class CourseController:
                     slope, intercept = np.polyfit(centres[:, 0], centres[:, 1], 1)
                     self.remember_finish_lane(slope, intercept)
             final_lane = self.finish_lane_errors()
+        if self.scenario and self.turn_index == 0 and -.95 < remaining < .40:
+            # In glare a right white stripe can vanish while the receiving
+            # median is already visible. Follow its tangent and half-width.
+            stripe = self.turn_view.exit_centre(remaining)
+            if stripe is not None:
+                normal, offset = stripe
+                final_lane = (offset, atan2(-normal[0], normal[1]))
         if final_lane is not None:
             offset, heading_error = final_lane
             self.turn_angle = float(np.clip(1.1*heading_error + atan2(offset, 3.), -.38, .38))
@@ -286,7 +308,7 @@ class CourseController:
             if gap < 5. and distance <= 5.:
                 self.crossed_until = self.progress + 12.
         elif self.light in ('red', 'yellow'):
-            self.wait = course.RIGHT_TURN_AT_SIGNAL.get(station) != self.turn_index
+            self.wait = self.scenario or course.RIGHT_TURN_AT_SIGNAL.get(station) != self.turn_index
         if self.wait:
             if station == course.SIGNAL_METRES[0] and self.progress < .5:
                 return 0.

@@ -4,6 +4,7 @@
   <description>ERICA campus course driver</description>
   <maintainer email="ayaori@users.noreply.github.com">ayaori</maintainer>
   <license>MIT</license>
+  <exec_depend>message_filters</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>ackermann_msgs</exec_depend>
   <exec_depend>nav_msgs</exec_depend>

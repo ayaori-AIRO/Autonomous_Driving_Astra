@@ -3,7 +3,7 @@
 - 시뮬레이터 속 한양대 ERICA 캠퍼스 한 바퀴(2891 m, 곡선·사다리꼴 구간 포함) 자율주행
 - 카메라 영상 처리(OpenCV/CNN) + ROS2 제어
 - 판마다 미션 8개 무작위 배치
-- 이 저장소의 `astra_driver`는 미션 없는 판에서 코스 한 바퀴를 주행하는 ROS2 패키지
+- 이 저장소의 `astra_driver`는 일반 코스 주행과 무작위 미션 주행을 지원하는 ROS2 패키지
 - 자세한 안내: [안내서](docs/assignment/student-guide.md), [PDF](docs/assignment/student-handout.pdf)
 
 ## 환경
@@ -23,6 +23,20 @@ source /opt/ros/humble/setup.bash
 cd ros2_ws && colcon build --symlink-install && cd ..
 ```
 
+## 시나리오 미션 주행
+
+프로젝트 루트에서 두 터미널에 각각 `source /opt/ros/humble/setup.bash`와 `source ros2_ws/install/setup.bash`를 실행합니다.
+
+```bash
+# 터미널 1 — 무작위 미션이 있는 판
+./scripts/run-sim.sh --result /tmp/astra-scenario.json
+
+# 터미널 2 — 출발 위치에서 미션 대응 활성화
+ros2 launch astra_driver drive.launch.py scenario:=true
+```
+
+동일한 판을 재현하려면 시뮬레이터에 `--seed 1724250507`을 추가합니다. 주행 노드는 동일 시각의 전방 RGB와 depth로 진행 경로의 사람·차량·콘을 찾고, 보호구역 노면을 확인해 목표 속도를 조절합니다. 화면에 현재 속도 제한의 이유가 표시됩니다. 종료 후 `/usr/bin/python3 scripts/scenario_average.py /tmp/astra-scenario.json`으로 해당 판의 미션과 위반을 확인할 수 있습니다.
+
 ## 미션 없는 코스 주행
 
 두 터미널에서 프로젝트 루트로 이동한 뒤 각각 환경을 불러옵니다.
@@ -40,7 +54,7 @@ source ros2_ws/install/setup.bash
 ros2 launch astra_driver drive.launch.py
 ```
 
-`astra_driver`는 출발 후 휠 오도메트리 이동량을 미터 단위로 누적합니다. 실측한 거리에서 좌·우회전을 준비하고 전방 카메라로 차선과 도로 경계를 확인하며 조향합니다. 2번 정지선에서는 중앙분리대 오른쪽 차로를 추종합니다. 빨간불과 노란불에 정지하고, 마지막 정문 출구 차로에서 제동합니다. 이번 구현의 대상은 `--no-scenario`입니다.
+`astra_driver`는 출발 후 휠 오도메트리 이동량을 미터 단위로 누적합니다. 실측한 거리에서 좌·우회전을 준비하고 전방 카메라로 차선과 도로 경계를 확인하며 조향합니다. 2번 정지선에서는 중앙분리대 오른쪽 차로를 추종합니다. 빨간불과 노란불에 정지하고, 마지막 정문 출구 차로에서 제동합니다.
 
 창 없이 완주와 위반을 확인하려면 시뮬레이터와 주행 노드를 끈 상태에서 다음 명령을 실행합니다.
 
