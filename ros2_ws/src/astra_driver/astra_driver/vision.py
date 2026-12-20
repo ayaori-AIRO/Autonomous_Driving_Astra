@@ -10,7 +10,11 @@ def sunlit_yellow(red, green, blue):
 
 def school_surface(red, green, blue):
     # Under building shadows the red pavement darkens to about RGB(53, 18, 16).
-    return (red > 30) & (red < 180) & (red > 1.65*green) & (abs(green-blue) < 18)
+    shaded = (red > 30) & (red < 180) & (red > 1.65*green)
+    # Sunlit red pavement can saturate the red channel. Require contrast
+    # with both other channels to distinguish it from neutral glare.
+    sunlit = (red >= 180) & (red - np.maximum(green, blue) >= 60)
+    return (shaded | sunlit) & (abs(green-blue) < 18)
 
 
 def asphalt_mask(red, green, blue, school=False):

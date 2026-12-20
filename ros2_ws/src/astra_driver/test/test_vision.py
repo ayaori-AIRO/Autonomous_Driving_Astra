@@ -76,7 +76,8 @@ def test_divided_road_pairs_paint_and_steers_back_from_small_offset(centre):
 
 
 @pytest.mark.parametrize('white_visible', [True, False])
-def test_double_yellow_uses_inner_stripe(white_visible):
+@pytest.mark.parametrize('school', [False, True])
+def test_double_yellow_uses_inner_stripe(white_visible, school):
     import numpy as np
 
     row, column = np.indices((480, 640))
@@ -84,11 +85,13 @@ def test_double_yellow_uses_inner_stripe(white_visible):
     down = np.sin(tilt) + (row-240)/320*np.cos(tilt)
     lateral = (320-column)/320*1.2/np.maximum(.01, down)
     frame = np.full((480, 640, 3), (80, 83, 90), np.uint8)
+    if school:
+        frame[:] = (228, 127, 120)
     # Make the outer marking wider so a median across both would favour it.
     frame[(abs(lateral-1.9) < .08) | (abs(lateral-1.5) < .05)] = (255, 220, 0)
     if white_visible:
         frame[abs(lateral+1.5) < .05] = 255
-    lane, _, _, _, _, _, width = measure(frame)
+    lane, _, _, _, _, _, width = measure(frame, school=school)
     assert lane == pytest.approx(0. if white_visible else -.15, abs=.025)
     if white_visible:
         assert width == pytest.approx(3., abs=.04)
@@ -294,3 +297,13 @@ def test_low_contrast_yellow_and_white_paint_remain_visible_in_glare():
     _, _, _, yellow, white, *_ = measure(rgb, school=True)
     assert yellow[170, 117] and white[170, 217]
     assert not yellow[170, 84] and not white[170, 170]
+
+
+def test_sunlit_school_paint_excludes_glare_sidewalk_and_orange():
+    import numpy as np
+    from astra_driver.vision import asphalt_mask
+
+    colours = np.array([(228, 127, 120), (255, 255, 255), (214, 196, 192),
+                        (245, 125, 46)], dtype=np.int16)
+    assert asphalt_mask(*colours.T, school=True).tolist() == [True, False, False, False]
+    assert not asphalt_mask(*colours.T).any()

@@ -57,7 +57,7 @@ def test_crossing_motion_predicts_entry_before_person_reaches_vehicle():
     assert mission.reason == 'yield' and mission.speed_limit == 0.
 
 
-@pytest.mark.parametrize('paint', [(110, 42, 38), (53, 18, 16)])
+@pytest.mark.parametrize('paint', [(110, 42, 38), (53, 18, 16), (228, 127, 120), (255, 175, 170)])
 def test_school_surface_slows_before_entry_and_clears_after_last_seen_pavement(paint):
     mission = MissionControl()
     rgb, depth = frame(school=True)
@@ -120,3 +120,12 @@ def test_sunlit_lamp_needs_the_neighbouring_unlit_lenses(index, color, hue):
         if i != index:
             cv2.circle(hsv, centre, 4, (0, 0, 81), -1)
     assert signal_color(hsv, sunlit=True) == color
+
+
+def test_upright_red_vehicle_is_not_school_pavement():
+    mission = MissionControl()
+    rgb, depth = frame(4., 0., 1.8, 1.4, vehicle=True)
+    rgb[rgb[:, :, 0] == 180] = (228, 127, 120)
+    mission.observe(rgb, depth, 40., 0., 0., 1.)
+    assert mission.school_until == -np.inf
+    assert mission.reason == 'vehicle/cone' and mission.speed_limit == 0.

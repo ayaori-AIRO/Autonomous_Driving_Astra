@@ -88,7 +88,8 @@ class MissionControl:
         surface[1:-1] = valid[2:] & valid[:-2] & (dz > .025) & (abs(rise) < .35*dz)
         # Compare with the observed road at similar range so hills need not
         # lie in the same plane as the front axle.
-        road = ((b >= r+4) & (b >= g+2) & (g < 215)) | school_surface(r, g, b)
+        school_paint = school_surface(r, g, b)
+        road = ((b >= r+4) & (b >= g+2) & (g < 215)) | school_paint
         ground = surface & road & (abs(right) < 4.) & (abs(height) < 4.)
         ranges = np.arange(2., 35., 2.)
         levels = np.full(len(ranges), np.nan)
@@ -103,7 +104,7 @@ class MissionControl:
         path = np.clip(-.5*tan(steering)/2.5 * np.maximum(forward-1.4, 0.)**2, -5., 5.)
         in_lane = abs(right-path) < 1.1
         ground &= abs(above) < .28
-        red_road = ground & in_lane & school_surface(r, g, b)
+        red_road = ground & in_lane & school_paint
         zone_visible = False
         for near in (3., 7., 11., 15.):
             band = ground & in_lane & (forward >= near) & (forward < near+4.)
