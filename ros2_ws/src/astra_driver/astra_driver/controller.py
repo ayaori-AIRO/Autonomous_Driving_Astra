@@ -7,6 +7,7 @@ import numpy as np
 from . import course
 from .turn import TurnView, wrap
 from .vision import WaitingSignal
+from .fusion import LaneFusion
 
 
 CRUISE_SPEED = 8.0
@@ -22,6 +23,7 @@ class CourseController:
         self.reset()
 
     def reset(self):
+        self.fusion = LaneFusion()
         self.started_at = monotonic()
         self.last_control = self.last_control_image = None
         self.feedback_limit = CRUISE_SPEED
@@ -296,11 +298,21 @@ class CourseController:
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
         if follow_exit_borders:
             aligned = aligned and exit_observed and abs(self.lane) < .25
+        if (self.fusion.glare and self.turn_index == 0 and final_lane is not None
+                and abs(remaining) < .2 and abs(offset) < .38 and abs(heading_error) < .12):
+            aligned = True
         self.exit_frames = self.exit_frames + 1 if aligned else 0
         if self.exit_frames >= 4:
             self.turn_active = False
             self.turn_index += 1
             self.approach_paint_end_m = -np.inf
+
+    def observe_glare_lane(self, gap, rear):
+        enabled = (not self.turn_active and not self.at_divided_crossing()
+                   and self.progress > self.straight_until
+                   and self.turn_index < len(course.TURNS)
+                   and self.progress < course.TURNS[self.turn_index][0] - 8.)
+        self.fusion.update(self, gap, rear, enabled)
 
     def at_divided_crossing(self):
         return course.SIGNAL_METRES[1] - 4 <= self.progress <= course.SIGNAL_METRES[1] + 30
@@ -433,6 +445,11 @@ class CourseController:
             angle, speed = self.divided_angle, 3.0
             if overlay is not None:
                 overlay.selected = overlay.divided_centres
+        elif self.fusion.angle is not None:
+            angle, speed = self.fusion.angle, 3.
+            if overlay is not None:
+                overlay.entry_path = None
+                overlay.selected = [(4.5, self.fusion.target)]
         elif self.gap_active:
             angle, speed = self.gap_angle, 3.0
         elif self.progress <= self.straight_until and self.approach_heading is not None:

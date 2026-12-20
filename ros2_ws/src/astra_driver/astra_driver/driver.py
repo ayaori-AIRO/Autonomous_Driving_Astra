@@ -27,6 +27,9 @@ class Driver(Node):
         self.missions = MissionControl() if self.declare_parameter('scenario', False).value else None
         self.steer = 0.
         self.display_depth = None
+        self.rear = self.rear_rgb = None
+        if self.missions is not None:
+            self.create_subscription(Image, '/camera/rear/image_raw', self.cache_rear, 1)
         if self.missions is None:
             self.create_subscription(Image, '/camera/image_raw', self.image, 1)
             if self.display:
@@ -59,6 +62,21 @@ class Driver(Node):
         if self.board and round_start != self.course.started_at:
             self.board.reset()
         self.last_odom = monotonic()
+
+    def cache_rear(self, m):
+        if (m.encoding == 'rgb8' and m.width == 320 and m.height == 240
+                and m.step >= 3*m.width and len(m.data) == m.step*m.height):
+            self.rear = m, monotonic()
+
+    def recent_rear(self, stamp_ns, now):
+        if self.rear is None:
+            return None
+        m, received = self.rear
+        t = m.header.stamp
+        if now-received > .12 or abs(t.sec*10**9+t.nanosec-stamp_ns) > 120_000_000:
+            return None
+        return np.frombuffer(m.data, np.uint8).reshape(m.height, m.step)[:, :3*m.width].reshape(
+            m.height, m.width, 3)
 
     def cache_display_depth(self, depth):
         self.display_depth = depth
@@ -99,7 +117,12 @@ class Driver(Node):
         self.course.visual_angle = angle
         self.course.lane, self.course.line = lane, line
         self.course.observe_light(light, near_signal, road_rgb, stamp_ns)
+        if self.missions is not None:
+            self.course.fusion.detect(rgb, stamp_ns*1e-9)
+            self.rear_rgb = self.recent_rear(stamp_ns, received)
         self.course.observe_turn(rgb, width, overlay, gap, depth_mm)
+        if self.missions is not None:
+            self.course.observe_glare_lane(gap, self.rear_rgb)
         # Perception can take hundreds of ms when the CPU slows down.
         self.last_image = received
         # Unity stamps frames before bridge delivery. Measure total delay
@@ -160,7 +183,14 @@ class Driver(Node):
             if scenario:
                 cv2.putText(enhanced, self.missions.reason, (10, 103), cv2.FONT_HERSHEY_SIMPLEX,
                             .7, (0, 220, 255), 2)
+            fusion = self.course.fusion
+            if fusion.region is not None:
+                x, y, w, h = fusion.region
+                cv2.rectangle(enhanced, (x, y), (x+w, y+h), (50, 180, 255), 2)
             self.camera_grid = live_view(rgb, enhanced, legacy, depth_mm)
+            if scenario:
+                side = fusion.panel(self.camera_grid.shape[0], self.rear_rgb)
+                self.camera_grid = cv2.hconcat((self.camera_grid, side))
         if self.camera_grid is not None:
             self.board.poll(monotonic())
             panel = self.board.panel(self.camera_grid.shape[0])

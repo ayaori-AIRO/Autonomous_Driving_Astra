@@ -127,6 +127,7 @@ class LaneGap:
         self.rows = []
         self.local_road_plane = False
         self.right_stripe = []
+        self.yellow_stripe = []
         self.opposite_stripe = []
 
     def opposite_lane(self, last_offset):
@@ -378,6 +379,8 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
             continue
         inner = valid[-1]
         centreline = (width/2 - (inner[0] + inner[-1])/2) * metres_per_pixel
+        if gap is not None and 3. <= local_forward_by_row[row] <= 8.5:
+            gap.yellow_stripe.append((local_forward_by_row[row], centreline*down/local_down[row]))
         lane_widths = centreline - thin
         # A downhill road shares the vehicle's grade. Intersecting its rays
         # with a horizontal plane can make a full lane appear too narrow.
