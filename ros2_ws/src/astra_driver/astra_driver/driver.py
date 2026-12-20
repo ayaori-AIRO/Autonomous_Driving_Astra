@@ -84,7 +84,12 @@ class Driver(Node):
         overlay = LaneOverlay() if self.display else None
         gap = LaneGap()
         road_rgb = recover_shaded_paint(rgb) if self.missions is not None else rgb
-        lane, line, light, yellow, white, angle, width = measure(road_rgb, self.course.pitch, overlay, gap, school=self.missions is not None)
+        station = self.course.signal_station
+        near_signal = (self.missions is not None and station is not None
+                       and abs(station - self.course.progress) <= 10.)
+        lane, line, light, yellow, white, angle, width = measure(
+            road_rgb, self.course.pitch, overlay, gap, school=self.missions is not None,
+            near_signal=near_signal)
         self.course.visual_angle = angle
         self.course.lane, self.course.line, self.course.light = lane, line, light
         self.course.observe_turn(rgb, width, overlay, gap, depth_mm)

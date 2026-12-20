@@ -19,10 +19,13 @@ def asphalt_mask(red, green, blue, school=False):
     return road | school_surface(red, green, blue) if school else road
 
 
-def signal_color(hsv, sunlit=False):
+def signal_color(hsv, sunlit=False, *, near_signal=False):
     height, width = hsv.shape[:2]
     dark = cv2.inRange(hsv, (0, 0, 0), (179, 255, 67))
     lamps = []
+    # As the overhead lamp leaves the top edge, tiny distant lights and
+    # yellow road paint must not take its place (5 px at 640 px width).
+    min_width = max(2, round(width / 128)) if near_signal else 2
     # The simulated green lamps are turquoise. Tree crowns are yellow-green.
     hues = {'red': [(0, 9), (171, 179)], 'yellow': [(12, 38)], 'green': [(60, 88)]}
     for color, ranges in hues.items():
@@ -33,7 +36,10 @@ def signal_color(hsv, sunlit=False):
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             x, y, w, h = cv2.boundingRect(contour)
-            if w < 2 or h < 2 or not .55 < w/h < 1.7 or not width*.22 < x < width*.78:
+            clipped = near_signal and y == 0 and h >= .35*w
+            if w < min_width or h < 2 or not width*.22 < x < width*.78:
+                continue
+            if not (.55 < w/h < 1.7 or clipped):
                 continue
             # The colored disk is surrounded by a black traffic-light housing.
             region = dark[max(0, y-h//3):y+h+h//3+1, max(0, x-w):min(width, x+2*w)]
@@ -52,7 +58,7 @@ def signal_color(hsv, sunlit=False):
             contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             for contour in contours:
                 x, y, w, h = cv2.boundingRect(contour)
-                if min(w, h) < 3 or not .65 < w/h < 1.5 or not width*.22 < x < width*.78:
+                if w < min_width or min(w, h) < 3 or not .65 < w/h < 1.5 or not width*.22 < x < width*.78:
                     continue
                 cx, cy = x+w//2, y+h//2
                 radius = max(1, min(w, h)//4)
@@ -457,13 +463,13 @@ def lane_masks(rgb, hsv, *, school=False):
     return yellow, white
 
 
-def measure(rgb, pitch=0., overlay=None, gap=None, *, school=False):
+def measure(rgb, pitch=0., overlay=None, gap=None, *, school=False, near_signal=False):
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     yellow, white = lane_masks(rgb, hsv, school=school)
     red, green, blue = rgb.astype(np.int16).transpose(2, 0, 1)
     asphalt = asphalt_mask(red, green, blue, school)
     lane, line, steering, width = ground_markings(yellow, white, pitch, overlay, asphalt, gap)
-    return lane, line, signal_color(hsv, sunlit=school), yellow, white, steering, width
+    return lane, line, signal_color(hsv, sunlit=school, near_signal=near_signal), yellow, white, steering, width
 
 
 def recover_shaded_paint(rgb):

@@ -307,7 +307,10 @@ class CourseController:
         # known signal the camera colour remains useful even if paint is lost.
         station = next((m for m in course.SIGNAL_METRES
                         if -3. <= m - self.progress < 32.), None)
-        if self.wait and self.signal_station is not None:
+        # A measured stripe can lie beyond the approximate station window.
+        tracking_bar = (self.scenario and self.observed_bar_m is not None
+                        and self.progress <= self.observed_bar_m + 1.)
+        if (self.wait or tracking_bar) and self.signal_station is not None:
             station = self.signal_station
         if station != self.signal_station:
             self.signal_station = station
@@ -322,9 +325,18 @@ class CourseController:
         # Keep the last camera observation as the stripe passes below the
         # bonnet. Wheel travel measures how much of that gap remains.
         distance = gap if self.observed_bar_m is None else self.observed_bar_m - self.progress
+        if self.scenario:
+            # Do not commit on green before reaching the measured bar.
+            # Without paint, keep watching through the entire station window.
+            if self.observed_bar_m is not None and distance <= 0. and not self.wait:
+                self.crossed_until = self.progress + 12.
+                return speed
+            if (self.observed_bar_m is None and gap <= 10.
+                    and course.RIGHT_TURN_AT_SIGNAL.get(station) == self.turn_index):
+                speed = min(speed, TURN_SPEED)
         if self.light == 'green':
             self.wait = False
-            if gap < 5. and distance <= 5.:
+            if not self.scenario and gap < 5. and distance <= 5.:
                 self.crossed_until = self.progress + 12.
         elif self.light in ('red', 'yellow'):
             self.wait = self.scenario or course.RIGHT_TURN_AT_SIGNAL.get(station) != self.turn_index

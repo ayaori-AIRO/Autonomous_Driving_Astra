@@ -470,3 +470,16 @@ def test_island_exit_uses_near_paint_to_correct_lateral_drift():
     view.pose[1] -= 1.2
     view.observe_island_median(rgb, np.zeros_like(depth), 0.)
     assert abs(view.island_lane_angle(0.)) < .05
+
+
+def test_right_turn_can_follow_left_bending_approach_before_opening():
+    # The near right kerb projects into the straight path at the crossing.
+    view = observed_view(abs(Y - .18*X) < 1.45)
+    view.last_seen[X < 2.8] = -10.
+    angle = view.choose(-np.pi/2, None, right_turn=True, wait_for_opening=True)
+    assert not view.corner_open
+    assert 0. < angle <= .12
+
+    # A blocked approach must still stop rather than forcing a correction.
+    view.grid[:] = -1
+    assert view.choose(-np.pi/2, None, right_turn=True, wait_for_opening=True) is None

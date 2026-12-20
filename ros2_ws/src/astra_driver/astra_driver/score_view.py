@@ -96,7 +96,7 @@ class ScoreBoard:
             self.fast_since = None
             if not in_zone:
                 self.zone_scored = False
-        person = any(obj.kind == 'pedestrian' and not obj.outside_lane
+        person = any(not obj.vehicle_or_cone and not obj.outside_lane
                      and 0. < obj.distance <= 8. and abs(obj.lateral) <= 1.875
                      for _, _, _, obj in missions.tracks)
         if person:

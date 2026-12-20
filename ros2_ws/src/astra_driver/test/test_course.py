@@ -167,3 +167,42 @@ def test_first_scenario_turn_tracks_exit_median_with_right_stripe_missing(monkey
     c.observe_turn(np.zeros((240, 320, 3), np.uint8))
     assert c.visual_angle is None
     assert c.drive()[1] < -.2
+
+
+@pytest.mark.parametrize('light', ['yellow', 'red'])
+@pytest.mark.parametrize('station', course.SIGNAL_METRES)
+def test_scenario_green_does_not_commit_before_measured_bar(station, light):
+    c = CourseController(scenario=True)
+    c.progress = station - 4.
+    c.light, c.line = 'green', 4.
+    assert c.signal_speed(2.8) == 2.8
+    c.progress += 1.
+    c.light, c.line = light, None
+    assert c.signal_speed(2.8) == 0. and c.wait
+    c.light = None
+    assert c.signal_speed(2.8) == 0.
+    c.light = 'green'
+    assert c.signal_speed(2.8) == 2.8 and not c.wait
+    c.progress = station + .1
+    c.light = 'red'
+    assert c.signal_speed(2.8) == 2.8 and not c.wait
+
+
+def test_third_signal_without_paint_changes_after_estimated_station():
+    c = CourseController(scenario=True)
+    c.progress, c.light = 288., 'green'
+    assert c.signal_speed(6.) == 2.8
+    c.progress = 293.
+    assert c.signal_speed(4.) == 2.8
+    c.progress, c.light = 298.25, 'yellow'
+    assert c.signal_speed(2.8) == 0. and c.wait
+    c.light = 'green'
+    assert c.signal_speed(2.8) == 2.8 and not c.wait
+
+
+def test_observed_bar_beyond_signal_window_still_controls_braking():
+    c = CourseController(scenario=True)
+    c.progress, c.light, c.line = 295., 'green', 8.
+    assert c.signal_speed(2.8) == 2.8
+    c.progress, c.light, c.line = 300.5, 'yellow', None
+    assert c.signal_speed(2.8) == 0. and c.wait

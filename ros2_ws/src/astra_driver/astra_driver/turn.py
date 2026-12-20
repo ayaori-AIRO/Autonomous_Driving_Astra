@@ -649,8 +649,6 @@ class TurnView:
         if approach_angle is not None:
             acceptable &= abs(angles - approach_angle) <= .06
             score -= 8*abs(angles - approach_angle)
-        if right_turn and remaining < -.55:
-            acceptable &= angles <= 0.
         if wait_for_opening and not self.corner_open:
             # Follow a patch of road seen ahead on the right until it passes
             # alongside the front axle. A distant opening alone is too early:
@@ -661,7 +659,11 @@ class TurnView:
             if np.mean(recent & (self.grid[patch] == 1)) >= .8:
                 self.corner_open = True
             else:
+                # The approach lane can bend left around the inside kerb.
+                # Keep small corrections in both directions until the opening.
                 acceptable &= abs(angles) <= .12
+        if right_turn and remaining < -.55 and (not wait_for_opening or self.corner_open):
+            acceptable &= angles <= 0.
         if check_exit_corridor and np.any(acceptable):
             # Evaluate both hazards on the SAME steering arc before preferring
             # one for its heading. Do not discard an early safe turn merely

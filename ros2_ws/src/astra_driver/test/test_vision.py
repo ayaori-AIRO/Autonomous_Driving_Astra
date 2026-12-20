@@ -294,3 +294,15 @@ def test_low_contrast_yellow_and_white_paint_remain_visible_in_glare():
     _, _, _, yellow, white, *_ = measure(rgb, school=True)
     assert yellow[170, 117] and white[170, 217]
     assert not yellow[170, 84] and not white[170, 170]
+
+
+def test_clipped_overhead_green_is_not_replaced_by_distant_yellow():
+    import numpy as np
+    from astra_driver.vision import signal_color
+
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    hsv[203:207, 319:322] = (30, 210, 255)
+    assert signal_color(hsv, sunlit=True) == 'yellow'
+    assert signal_color(hsv, sunlit=True, near_signal=True) is None
+    cv2.circle(hsv, (315, 0), 10, (76, 182, 255), -1)
+    assert signal_color(hsv, sunlit=True, near_signal=True) == 'green'

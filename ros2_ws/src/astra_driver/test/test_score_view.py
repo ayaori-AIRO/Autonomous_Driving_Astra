@@ -27,3 +27,20 @@ def test_live_deductions_then_official_result(tmp_path):
     board.reset()
     board.poll(6.)
     assert board.score == 100 and not board.official
+
+
+def test_live_score_with_mission_tracks(tmp_path):
+    from astra_driver.missions import MissionControl, Obstacle
+
+    board = ScoreBoard(tmp_path/'result.json')
+    course = SimpleNamespace(speed=2., progress=10., observed_bar_m=None, signal_station=None)
+    missions = MissionControl()
+    missions.limit([Obstacle(6., 0., 1.8, True),
+                    Obstacle(6., 1., .5, False, outside_lane=True)], 10., 0., 0., 1.)
+    board.observe(1., course, missions)
+    assert board.events == []
+
+    missions.limit([Obstacle(6., 0., .5, False)], 10., 0., 0., 2.)
+    board.observe(2., course, missions)
+    board.observe(2.1, course, missions)
+    assert board.events == [('yield', 1., 10.)]
