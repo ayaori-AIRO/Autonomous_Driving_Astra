@@ -51,12 +51,13 @@ fi
 # On laptops, rendering the spectator window at the monitor refresh rate can
 # exhaust the sustained CPU power budget. Limit only this graphical player.
 limiter_dir="${XDG_DATA_HOME:-$HOME/.local/share}/avsim/mangohud-0.7.2"
-if ! $HEADLESS && [[ "${AVSIM_DISPLAY_FPS:-30}" != 0 &&
+display_fps=${AVSIM_DISPLAY_FPS:-20}
+if ! $HEADLESS && [[ "$display_fps" != 0 &&
       -r "$limiter_dir/libMangoHud_dlsym.so" && -r "$limiter_dir/libMangoHud_opengl.so" ]]; then
-    COMMAND+=(-job-worker-count 2)
-    export MANGOHUD=1 MANGOHUD_CONFIG="no_display,fps_limit=${AVSIM_DISPLAY_FPS:-30}"
+    COMMAND+=(-job-worker-count "${AVSIM_JOB_WORKERS:-1}")
+    export MANGOHUD=1 MANGOHUD_CONFIG="no_display,fps_limit=$display_fps"
     export LD_PRELOAD="$limiter_dir/libMangoHud_dlsym.so:$limiter_dir/libMangoHud_opengl.so${LD_PRELOAD:+:$LD_PRELOAD}"
     export __GL_YIELD=USLEEP
-    echo "Unity 렌더링 제한: ${AVSIM_DISPLAY_FPS:-30} FPS"
+    echo "Unity 렌더링 제한: $display_fps FPS"
 fi
 exec "${COMMAND[@]}"

@@ -43,6 +43,8 @@ class Driver(Node):
         self.board = ScoreBoard(result_path) if self.display else None
         self.camera_grid = self.shown_panel = None
         self.pending_display = None
+        self.last_render = -float('inf')
+        self.capture_delay = 0.
         self.last_image = self.last_imu = self.last_odom = -float('inf')
         self.create_timer(.05, self.control)
 
@@ -70,6 +72,10 @@ class Driver(Node):
         return np.frombuffer(depth.data, dtype).reshape(height, depth.step//2)[:, :width]
 
     def image(self, m, depth=None):
+        received = monotonic()
+        stamp = m.header.stamp
+        stamp_ns = stamp.sec * 10**9 + stamp.nanosec
+        received_ns = self.get_clock().now().nanoseconds
         if m.encoding != 'rgb8':
             return
         rgb = np.frombuffer(m.data, np.uint8).reshape(m.height, m.step)[:,:m.width*3]
@@ -91,9 +97,14 @@ class Driver(Node):
             road_rgb, self.course.pitch, overlay, gap, school=self.missions is not None,
             near_signal=near_signal)
         self.course.visual_angle = angle
-        self.course.lane, self.course.line, self.course.light = lane, line, light
+        self.course.lane, self.course.line = lane, line
+        self.course.observe_light(light, near_signal, road_rgb, stamp_ns)
         self.course.observe_turn(rgb, width, overlay, gap, depth_mm)
-        self.last_image = monotonic()
+        # Perception can take hundreds of ms when the CPU slows down.
+        self.last_image = received
+        # Unity stamps frames before bridge delivery. Measure total delay
+        # in ROS time, then use the monotonic clock between callbacks.
+        self.capture_delay = max(0., (received_ns - stamp_ns) * 1e-9) if stamp_ns else 0.
         if self.display:
             self.pending_display = (overlay, rgb, self.course.pitch, yellow, white, depth_mm, m.header.stamp)
 
@@ -106,9 +117,22 @@ class Driver(Node):
             msg.speed, msg.steering_angle = self.course.drive(frame[0] if frame else None)
             if self.missions is not None:
                 msg.speed = min(msg.speed, self.missions.speed_limit)
+        now = monotonic()
+        msg.speed = self.course.limit_for_feedback(msg.speed, now, self.last_image, self.capture_delay)
         self.steer = msg.steering_angle
         self.pub.publish(msg)
         if frame:
+            stamp = frame[-1]
+            self.board.observe(stamp.sec + stamp.nanosec*1e-9, self.course, self.missions)
+            # Under load, keep scoring each frame but spare the next control
+            # cycle the cost of rebuilding all four panels.
+            # Reserve CPU for sensing and steering. Only the preview is
+            # rate-limited, never the RGB/depth stream or mission decisions.
+            preview_period = .5 if now - self.last_image > .14 else .08
+            if now - self.last_render < preview_period:
+                frame = None
+        if frame:
+            self.last_render = now
             overlay, rgb, pitch, yellow, white, depth_mm, stamp = frame
             if self.missions is None and self.display_depth is not None:
                 # Depth is display-only here. Keep RGB steering independent of its arrival.
@@ -137,7 +161,6 @@ class Driver(Node):
                 cv2.putText(enhanced, self.missions.reason, (10, 103), cv2.FONT_HERSHEY_SIMPLEX,
                             .7, (0, 220, 255), 2)
             self.camera_grid = live_view(rgb, enhanced, legacy, depth_mm)
-            self.board.observe(stamp.sec + stamp.nanosec*1e-9, self.course, self.missions)
         if self.camera_grid is not None:
             self.board.poll(monotonic())
             panel = self.board.panel(self.camera_grid.shape[0])
@@ -151,7 +174,7 @@ class Driver(Node):
                 self.board.offset = max(0, self.board.offset-1)
         self.get_logger().info(
             f'elapsed={self.course.elapsed_text}, {self.course.progress:.1f} m, v={self.course.speed:.1f}, '
-            f'turn={self.course.turn_index}/{self.course.turn_active}, angle={self.course.turn_angle}, light={self.course.light}, wait={self.course.wait}, command={msg.speed:.1f}, mission={self.missions.reason if self.missions else "off"}',
+            f'turn={self.course.turn_index}/{self.course.turn_active}, angle={self.steer:.4f}, cap={self.course.feedback_limit:.2f}, light={self.course.light}, wait={self.course.wait}, command={msg.speed:.1f}, mission={self.missions.reason if self.missions else "off"}',
             throttle_duration_sec=10.)
 
 

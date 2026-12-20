@@ -6,6 +6,7 @@ import numpy as np
 
 from . import course
 from .turn import TurnView, wrap
+from .vision import WaitingSignal
 
 
 CRUISE_SPEED = 8.0
@@ -22,6 +23,8 @@ class CourseController:
 
     def reset(self):
         self.started_at = monotonic()
+        self.last_control = self.last_control_image = None
+        self.feedback_limit = CRUISE_SPEED
         self.finished_at = None
         self.finish_lane_heading = self.finish_lane_point = None
         self.finish_lane_seen_m = -np.inf
@@ -39,6 +42,8 @@ class CourseController:
         self.turn_angle = self.visual_angle = None
         self.lane = self.line = self.light = None
         self.signal_station = self.observed_bar_m = None
+        self.waiting_signal = None
+        self.saw_near_lamp = False
         self.crossed_until = self.straight_until = -1.
         self.approach_heading = None
         self.divided_angle = None
@@ -300,6 +305,21 @@ class CourseController:
     def at_divided_crossing(self):
         return course.SIGNAL_METRES[1] - 4 <= self.progress <= course.SIGNAL_METRES[1] + 30
 
+    def observe_light(self, light, near_signal, rgb, stamp_ns):
+        self.light = light
+        if near_signal and light is not None:
+            self.saw_near_lamp = True
+        # Only recover an existing stop at the estimated distance. Once the
+        # overhead lamp or bar is confirmed, a distant lamp must not replace it.
+        if (not near_signal or not self.wait or self.saw_near_lamp
+                or self.observed_bar_m is not None or self.line is not None
+                or abs(self.speed) >= .15):
+            self.waiting_signal = None
+            return
+        if self.waiting_signal is None:
+            self.waiting_signal = WaitingSignal()
+        self.light = self.waiting_signal.observe(rgb, stamp_ns)
+
     def signal_speed(self, speed):
         if self.progress < self.crossed_until:
             return speed
@@ -314,6 +334,8 @@ class CourseController:
             station = self.signal_station
         if station != self.signal_station:
             self.signal_station = station
+            self.waiting_signal = None
+            self.saw_near_lamp = False
             self.observed_bar_m = None
         if station is None:
             return speed
@@ -351,6 +373,30 @@ class CourseController:
                 return 0.
             return min(speed, 4., max(.65, room*.55))
         return speed
+
+    def limit_for_feedback(self, speed, now, image_time, capture_delay=0.):
+        """Bound requested travel per steering update when processing stalls."""
+        interval = 0. if self.last_control is None else now - self.last_control
+        self.last_control = now
+        if not np.isfinite(image_time):
+            return 0.
+        # A fresh image after a long gap, a reused image, and a late timer
+        # are all cases where the previous steering was held too long.
+        gap = max(interval, now - image_time)
+        # Do not penalize normal bridge latency. When frames queue up,
+        # limit travel over the full time since capture, not just CPU time.
+        age = now - image_time + capture_delay
+        if age > .30:
+            gap = max(gap, age)
+        if self.last_control_image is not None:
+            gap = max(gap, image_time - self.last_control_image)
+        self.last_control_image = image_time
+
+        # Normal 20 Hz at 8 m/s gives 0.4 m per update. During lag aim for
+        # at most 0.7 m, then restore the cap at 2 m/s² without catch-up.
+        target = .70 / gap if gap > .14 else CRUISE_SPEED
+        self.feedback_limit = min(target, self.feedback_limit + 2. * min(.1, interval))
+        return min(speed, self.feedback_limit)
 
     def drive(self, overlay=None):
         remaining = course.FINISH_M - self.progress

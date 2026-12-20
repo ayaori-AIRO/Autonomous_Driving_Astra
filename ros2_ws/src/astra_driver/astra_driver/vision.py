@@ -9,8 +9,13 @@ def sunlit_yellow(red, green, blue):
 
 
 def school_surface(red, green, blue):
-    # Under building shadows the red pavement darkens to about RGB(53, 18, 16).
-    return (red > 30) & (red < 180) & (red > 1.65*green) & (abs(green-blue) < 18)
+    # Signed RGB channels. Compare red excess with brightness so the same
+    # paint works in shadow and sun, including a clipped red channel.
+    excess = red - np.maximum(green, blue)
+    # A small absolute floor rejects dark noise. Near-neutral highlights
+    # and orange/yellow paint must not turn into red pavement.
+    return ((excess >= 16) & (6 * excess >= red)
+            & (abs(green - blue) < 18))
 
 
 def asphalt_mask(red, green, blue, school=False):
@@ -46,33 +51,74 @@ def signal_color(hsv, sunlit=False, *, near_signal=False):
             if region.size and region.mean() > 50:
                 lamps.append((w*h, color))
     if not lamps and sunlit:
-        # Backlit housings can look grey. Validate a bright disc against the
-        # two unlit lenses in the same horizontal red-yellow-green housing.
-        for color, ranges, neighbours in (
-                ('red', ((0, 9), (171, 179)), (1, 2)),
-                ('yellow', ((18, 37),), (-1, 1)),
-                ('green', ((60, 98),), (-2, -1))):
-            mask = np.zeros((int(height*.45), width), np.uint8)
-            for low, high in ranges:
-                mask |= cv2.inRange(hsv[:len(mask)], (low, 76, 205), (high, 255, 255))
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            for contour in contours:
-                x, y, w, h = cv2.boundingRect(contour)
-                if w < min_width or min(w, h) < 3 or not .65 < w/h < 1.5 or not width*.22 < x < width*.78:
-                    continue
-                cx, cy = x+w//2, y+h//2
-                radius = max(1, min(w, h)//4)
-                if cy < radius:
-                    continue
-                for spacing in (1.2, 1.5, 1.8, 2.1):
-                    centres = [cx+round(n*w*spacing) for n in neighbours]
-                    if min(centres) < radius or max(centres)+radius >= width:
-                        continue
-                    values = hsv[cy-radius:cy+radius+1, :, 2]
-                    if all(np.median(values[:, c-radius:c+radius+1]) < 115 for c in centres):
-                        lamps.append((w*h, color))
-                        break
+        lamps.extend((area, color) for area, color, *_ in _housed_lamps(hsv, min_width))
     return max(lamps)[1] if lamps else None
+
+
+def _housed_lamps(hsv, min_width):
+    """Check two unlit lenses and report the housing centre (yellow slot)."""
+    height, width = hsv.shape[:2]
+    for color, ranges, neighbours in (
+            ('red', ((0, 9), (171, 179)), (1, 2)),
+            ('yellow', ((18, 37),), (-1, 1)),
+            ('green', ((60, 98),), (-2, -1))):
+        mask = np.zeros((int(height*.45), width), np.uint8)
+        for low, high in ranges:
+            mask |= cv2.inRange(hsv[:len(mask)], (low, 76, 205), (high, 255, 255))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if w < min_width or min(w, h) < 3 or not .65 < w/h < 1.5 or not width*.22 < x < width*.78:
+                continue
+            cx, cy = x+w//2, y+h//2
+            radius = max(1, min(w, h)//4)
+            if cy < radius:
+                continue
+            for spacing in (1.2, 1.5, 1.8, 2.1):
+                centres = [cx+round(n*w*spacing) for n in neighbours]
+                if min(centres) < radius or max(centres)+radius >= width:
+                    continue
+                values = hsv[cy-radius:cy+radius+1, :, 2]
+                if all(np.median(values[:, c-radius:c+radius+1]) < 115 for c in centres):
+                    centre = cx if color == 'yellow' else centres[0 if color == 'red' else 1]
+                    yield w*h, color, centre, cy, w
+                    break
+
+
+class WaitingSignal:
+    """Match a small green lamp to the stopped vehicle's red/yellow housing."""
+    def __init__(self):
+        self.anchor = None
+        self.last_stamp = None
+        self.greens = 0
+
+    def observe(self, rgb, stamp_ns):
+        # Only count distinct camera frames, never repeated timer ticks.
+        if self.last_stamp is not None:
+            if stamp_ns <= self.last_stamp:
+                return None
+            if stamp_ns - self.last_stamp > 500_000_000:
+                self.greens = 0
+        self.last_stamp = stamp_ns
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        candidates = [(color, x, y, w) for _, color, x, y, w in _housed_lamps(hsv, 3)
+                      if w < max(2, round(hsv.shape[1] / 128))]
+        if len(candidates) != 1:
+            self.greens = 0
+            return None
+        color, x, y, w = candidates[0]
+        if color != 'green':
+            self.anchor = x, y, w
+            self.greens = 0
+            return None
+        if self.anchor is None:
+            return None
+        ax, ay, aw = self.anchor
+        if abs(x-ax) > 2 or abs(y-ay) > 2 or abs(w-aw) > 1:
+            self.greens = 0
+            return None
+        self.greens += 1
+        return 'green' if self.greens >= 3 else None
 
 
 class LaneGap:
@@ -195,6 +241,32 @@ def is_stop_bar(white, asphalt, row, left, right, forward_by_row):
     return np.count_nonzero(supported) >= 4
 
 
+def _white_stripes(white, rows, mpp, asphalt):
+    """Find [left, right) runs on all scanlines with a single edge pass."""
+    width = white.shape[1]
+    mask = np.zeros((len(rows), width + 2), dtype=bool)
+    mask[:, 1:-1] = white[rows] > 0
+    indices, edges = np.nonzero(mask[:, 1:] != mask[:, :-1])
+    lines = indices[::2]
+    left, right = edges[::2], edges[1::2]
+    scale = mpp[lines]
+    widths = (right - left) * scale
+    stripe = (widths > .025) & (widths < .36)
+    if asphalt is not None:
+        # Painted lines have drivable pavement on both sides, unlike kerbs.
+        spacing = np.maximum(1, np.rint(.06 / scale).astype(int))
+        before, after = left - spacing, right - 1 + spacing
+        stripe &= (before >= 0) & (after < width)
+        stripe &= asphalt[rows[lines], before.clip(0, width-1)]
+        stripe &= asphalt[rows[lines], after.clip(0, width-1)]
+    offsets = (width/2 - (left + right)/2) * scale
+    stops = np.cumsum(np.bincount(lines, minlength=len(rows)))
+    start = 0
+    for row, stop in zip(rows, stops):
+        yield row, left[start:stop], right[start:stop], widths[start:stop], offsets[start:stop][stripe[start:stop]]
+        start = stop
+
+
 def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
     height, width = yellow.shape
     focal = width / 2  # horizontal FOV = 90 degrees
@@ -212,20 +284,15 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
     local_down = np.sin(mount_tilt) + rays*np.cos(mount_tilt)
     local_forward_by_row = 1.4 + 1.2*(np.cos(mount_tilt)-rays*np.sin(mount_tilt))/np.maximum(.001, local_down)
     forward_by_row = 1.4 + 1.2*(cosine-rays*sine)/np.maximum(.001, sine+rays*cosine)
-    for row in range(int(height*.49), int(height*.95), 2):
-        ray = (row - height/2) / focal
+    rows = np.arange(int(height*.49), int(height*.95), 2)
+    rows = rows[sine + rays[rows]*cosine >= .045]
+    mpp_by_row = 1.2 / (sine + rays[rows]*cosine) / focal
+    for row, left, right, widths, thin in _white_stripes(white, rows, mpp_by_row, asphalt):
+        ray = rays[row]
         down = sine + ray*cosine
-        if down < .045:
-            continue
-        # Intersect this row's rays with the ground plane. Camera origin is
-        # 1.2 m above ground and 1.4 m ahead of the vehicle reference point.
         depth = 1.2 / down
         metres_per_pixel = depth / focal
         forward = 1.4 + depth * (cosine - ray*sine)
-        edges = np.diff(np.r_[False, white[row] > 0, False].astype(int))
-        left = np.flatnonzero(edges == 1)
-        right = np.flatnonzero(edges == -1)
-        widths = (right - left) * metres_per_pixel
         # A stop bar spans our lane, unlike the individual zebra stripes.
         bars = (widths > 2.) & (widths < 5.) & (left < width/2) & (right > width/2)
         for lo, hi in zip(left[bars], right[bars]):
@@ -244,16 +311,10 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
         if not 3.0 < forward < 24:
             continue
         pixels = np.flatnonzero(yellow[row])
-        white_offsets = (width/2 - (left + right)/2) * metres_per_pixel
-        stripe = (widths > .025) & (widths < .36)
-        if asphalt is not None:
-            # A painted stripe has road on both sides. The bright kerb has
-            # sidewalk, grass or the gutter on at least one side.
-            spacing = max(1, round(.06 / metres_per_pixel))
-            before, after = left - spacing, right - 1 + spacing
-            stripe &= (before >= 0) & (after < width)
-            stripe &= asphalt[row, before.clip(0, width-1)] & asphalt[row, after.clip(0, width-1)]
-        thin = white_offsets[stripe]
+        if len(pixels):
+            # Sorted column indices allow direct span and median calculations.
+            splits = np.flatnonzero(np.diff(pixels) > 1) + 1
+            last_run = pixels[splits[-1]:] if splits.size else pixels
         if gap is not None and asphalt is not None and local_down[row] > 0:
             # Use the road beneath the car as the reference on both sides of a grade.
             scale = down/local_down[row]
@@ -271,9 +332,8 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
                     inside = asphalt[row, max(0,u-round(1.75/mpp)):u-max(1,round(.12/mpp))]
                     if inside.size and inside.mean() >= .92:
                         lane_width = np.nan
-                        if len(pixels) and np.ptp(pixels)*mpp < .9:
-                            runs = np.split(pixels, np.flatnonzero(np.diff(pixels)>1)+1)
-                            run = runs[-1]
+                        if len(pixels) and (pixels[-1]-pixels[0])*mpp < .9:
+                            run = last_run
                             span = (u-(run[0]+run[-1])/2)*mpp
                             if .025 < len(run)*mpp < .36 and 1.85 < span < 4.4:
                                 lane_width = span
@@ -305,13 +365,14 @@ def ground_markings(yellow, white, pitch, overlay=None, asphalt=None, gap=None):
                     if forward < 6.5:
                         offsets.append((inner_left + inner_right) / 2)
             continue
-        paint = (width/2 - pixels) * metres_per_pixel
+        mid = (pixels[len(pixels)//2] + pixels[(len(pixels)-1)//2]) / 2
         # Discard broad yellow scenery and disjoint markings at junctions.
-        if np.ptp(paint) > .95 or abs(np.median(paint)) > 14:
+        if ((pixels[-1]-pixels[0])*metres_per_pixel > .95
+                or abs(width/2-mid)*metres_per_pixel > 14):
             continue
         # Our lane lies to the right of the yellow markings. Pick the
         # rightmost stripe, using its centre rather than its painted edge.
-        stripes = np.split(pixels, np.flatnonzero(np.diff(pixels) > 1) + 1)
+        stripes = np.split(pixels, splits) if splits.size else [pixels]
         valid = [run for run in stripes if .025 < len(run)*metres_per_pixel < .36]
         if not valid:
             continue

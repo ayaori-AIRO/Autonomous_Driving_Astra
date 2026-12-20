@@ -306,3 +306,19 @@ def test_clipped_overhead_green_is_not_replaced_by_distant_yellow():
     assert signal_color(hsv, sunlit=True, near_signal=True) is None
     cv2.circle(hsv, (315, 0), 10, (76, 182, 255), -1)
     assert signal_color(hsv, sunlit=True, near_signal=True) == 'green'
+
+
+def test_white_stripes_keep_blank_rows_and_both_image_edges():
+    import numpy as np
+    from astra_driver.vision import _white_stripes
+
+    white = np.zeros((5, 12), dtype=np.uint8)
+    white[0, :2] = white[0, -2:] = white[4, 5:7] = 255
+    rows = np.array([0, 2, 4])
+    scale = np.full(3, .1)
+    road = np.ones_like(white, dtype=bool)
+    first, empty, last = _white_stripes(white, rows, scale, road)
+    assert first[1].tolist() == [0, 10] and first[2].tolist() == [2, 12]
+    assert not first[4].size  # pavement cannot be verified outside the image
+    assert empty[0] == 2 and empty[1].size == 0
+    assert last[4].tolist() == [0.]

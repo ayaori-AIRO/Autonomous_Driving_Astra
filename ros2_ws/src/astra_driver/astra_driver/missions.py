@@ -88,7 +88,8 @@ class MissionControl:
         surface[1:-1] = valid[2:] & valid[:-2] & (dz > .025) & (abs(rise) < .35*dz)
         # Compare with the observed road at similar range so hills need not
         # lie in the same plane as the front axle.
-        road = ((b >= r+4) & (b >= g+2) & (g < 215)) | school_surface(r, g, b)
+        school_paint = school_surface(r, g, b)
+        road = ((b >= r+4) & (b >= g+2) & (g < 215)) | school_paint
         ground = surface & road & (abs(right) < 4.) & (abs(height) < 4.)
         ranges = np.arange(2., 35., 2.)
         levels = np.full(len(ranges), np.nan)
@@ -102,12 +103,13 @@ class MissionControl:
             above -= np.interp(forward, ranges[good], levels[good])
         path = np.clip(-.5*tan(steering)/2.5 * np.maximum(forward-1.4, 0.)**2, -5., 5.)
         in_lane = abs(right-path) < 1.1
-        ground &= abs(above) < .28
-        red_road = ground & in_lane & school_surface(r, g, b)
+        # Include washed-out pavement in the denominator. Otherwise a
+        # small red patch surrounded by glare can score as 100% red.
+        lane_floor = surface & in_lane & (abs(above) < .28) & (abs(height) < 4.)
         zone_visible = False
         for near in (3., 7., 11., 15.):
-            band = ground & in_lane & (forward >= near) & (forward < near+4.)
-            if band.sum() >= 30 and red_road[band].mean() > .48:
+            band = lane_floor & (forward >= near) & (forward < near+4.)
+            if band.sum() >= 30 and school_paint[band].mean() > .48:
                 self.school_until = max(self.school_until, progress + near + 2.)
                 zone_visible = True
         mask = upright & (above > .14) & (above < 2.7)

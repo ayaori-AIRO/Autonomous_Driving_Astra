@@ -57,7 +57,7 @@ def test_crossing_motion_predicts_entry_before_person_reaches_vehicle():
     assert mission.reason == 'yield' and mission.speed_limit == 0.
 
 
-@pytest.mark.parametrize('paint', [(110, 42, 38), (53, 18, 16)])
+@pytest.mark.parametrize('paint', [(110, 42, 38), (53, 18, 16), (228, 127, 120), (255, 175, 170)])
 def test_school_surface_slows_before_entry_and_clears_after_last_seen_pavement(paint):
     mission = MissionControl()
     rgb, depth = frame(school=True)
@@ -120,3 +120,47 @@ def test_sunlit_lamp_needs_the_neighbouring_unlit_lenses(index, color, hue):
         if i != index:
             cv2.circle(hsv, centre, 4, (0, 0, 81), -1)
     assert signal_color(hsv, sunlit=True) == color
+
+
+def test_upright_red_vehicle_is_not_school_pavement():
+    mission = MissionControl()
+    rgb, depth = frame(4., 0., 1.8, 1.4, vehicle=True)
+    rgb[rgb[:, :, 0] == 180] = (228, 127, 120)
+    mission.observe(rgb, depth, 40., 0., 0., 1.)
+    assert mission.school_until == -np.inf
+    assert mission.reason == 'vehicle/cone' and mission.speed_limit == 0.
+
+
+@pytest.mark.parametrize('paint', [(53, 18, 16), (93, 58, 56), (173, 112, 110),
+                                   (179, 117, 115), (180, 118, 116), (255, 207, 203)])
+def test_red_pavement_under_changing_illumination(paint):
+    mission = MissionControl()
+    rgb, depth = frame()
+    rgb[:] = paint
+    mission.observe(rgb, depth, 100., 0., 0., 1.)
+    assert mission.reason == 'school'
+    rgb[:] = 255
+    end = mission.school_until
+    mission.observe(rgb, depth, end - .1, 0., 0., 2.)
+    assert mission.reason == 'school'
+    mission.observe(rgb, depth, end + .1, 0., 0., 3.)
+    assert mission.reason == 'clear'
+
+
+@pytest.mark.parametrize('paint', [(255, 245, 244), (255, 208, 48), (24, 16, 13),
+                                   (245, 163, 105), (106, 105, 103)])
+def test_non_red_ground_does_not_trigger_school_zone(paint):
+    mission = MissionControl()
+    rgb, depth = frame()
+    rgb[:] = paint
+    mission.observe(rgb, depth, 100., 0., 0., 1.)
+    assert mission.reason == 'clear'
+
+
+def test_small_red_patch_in_glare_is_not_a_school_zone():
+    mission = MissionControl()
+    rgb, depth = frame()
+    rgb[:] = 255
+    rgb[:, 314:326] = (243, 140, 135)
+    mission.observe(rgb, depth, 100., 0., 0., 1.)
+    assert mission.reason == 'clear'

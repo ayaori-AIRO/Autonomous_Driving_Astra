@@ -18,7 +18,9 @@ def live_view(rgb, enhanced_lanes, legacy_lanes, depth_mm):
     w = min(width, 480)
     h = round(height * w / width)
     row_height = h + 30
-    canvas = np.full((2*row_height + 66, 2*w, 3), (31, 26, 22), np.uint8)
+    canvas = np.empty((2*row_height + 66, 2*w, 3), np.uint8)
+    # A single native fill avoids broadcasting a Python colour over 800k pixels.
+    cv2.rectangle(canvas, (0, 0), (canvas.shape[1]-1, canvas.shape[0]-1), (31, 26, 22), -1)
 
     def label(text, x, y, size=.55):
         cv2.putText(canvas, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, size,
@@ -26,7 +28,8 @@ def live_view(rgb, enhanced_lanes, legacy_lanes, depth_mm):
 
     def panel(image, row, column, interpolation):
         top = row*row_height + 30
-        canvas[top:top+h, column*w:(column+1)*w] = cv2.resize(image, (w, h), interpolation=interpolation)
+        target = canvas[top:top+h, column*w:(column+1)*w]
+        cv2.resize(image, (w, h), dst=target, interpolation=interpolation)
 
     panel(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), 0, 0, cv2.INTER_AREA)
     panel(enhanced_lanes, 0, 1, cv2.INTER_AREA)
@@ -38,7 +41,9 @@ def live_view(rgb, enhanced_lanes, legacy_lanes, depth_mm):
     if depth_mm is None:
         label('Waiting for depth', w+10, row_height+30+h//2)
     else:
-        panel(_COLOURS[depth_mm], 1, 1, cv2.INTER_NEAREST)
+        # Nearest-neighbour sampling commutes with the colour lookup.
+        small = cv2.resize(depth_mm, (w, h), interpolation=cv2.INTER_NEAREST)
+        canvas[row_height+30:2*row_height, w:2*w] = _COLOURS[small]
     left, right = w+18, 2*w-30
     ramp = np.linspace(1, _MAX_MM, right-left+1).astype(np.uint16)
     canvas[2*row_height+10:2*row_height+21, left:right+1] = _COLOURS[ramp]

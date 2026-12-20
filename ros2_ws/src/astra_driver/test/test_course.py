@@ -206,3 +206,105 @@ def test_observed_bar_beyond_signal_window_still_controls_braking():
     assert c.signal_speed(2.8) == 2.8
     c.progress, c.light, c.line = 300.5, 'yellow', None
     assert c.signal_speed(2.8) == 0. and c.wait
+
+
+def test_late_control_cannot_accelerate_on_fresh_images():
+    c = CourseController()
+    assert c.limit_for_feedback(8., 1., .99) == 8.
+    assert c.limit_for_feedback(8., 1.05, 1.04) == 8.
+    assert c.limit_for_feedback(8., 1.45, 1.44) == pytest.approx(1.75)
+    assert c.limit_for_feedback(0., 1.5, 1.49) == 0.
+    assert c.limit_for_feedback(.7, 1.55, 1.54) == .7
+    assert c.limit_for_feedback(8., 1.6, 1.59) == pytest.approx(2.05)
+    for t in np.arange(1.65, 5., .05):
+        speed = c.limit_for_feedback(8., t, t-.01)
+    assert speed == 8.
+
+
+def test_slow_perception_and_frozen_camera_limit_speed():
+    c = CourseController()
+    assert c.limit_for_feedback(8., 0., -np.inf) == 0.
+    assert c.limit_for_feedback(8., .28, .0) == pytest.approx(2.5)
+    for t in np.arange(.30, .46, .05):
+        speed = c.limit_for_feedback(8., t, .0)
+    assert speed == pytest.approx(.7/.45)
+    assert c.limit_for_feedback(8., .5, .49) == pytest.approx(.7/.49)
+    c.reset()
+    assert c.limit_for_feedback(8., 1., 1.) == 8.
+
+
+def test_partial_recovery_after_long_stall():
+    c = CourseController()
+    c.limit_for_feedback(8., 0., 0.)
+    assert c.limit_for_feedback(0., 5., 5.) == 0.
+    for i in range(1, 21):
+        t = 5. + i*.25
+        speed = c.limit_for_feedback(8., t, t)
+        if i == 1:
+            assert speed == pytest.approx(.34)
+    assert speed == pytest.approx(2.8)
+
+
+def test_queued_camera_frames_slow_even_when_callback_is_fast():
+    c = CourseController()
+    assert c.limit_for_feedback(8., 1., .98, .15) == 8.
+    assert c.limit_for_feedback(8., 1.05, 1.03, .98) == pytest.approx(.7)
+    assert c.limit_for_feedback(0., 1.1, 1.08, .98) == 0.
+    assert c.limit_for_feedback(8., 1.15, 1.13, .1) == pytest.approx(.8)
+
+
+def _small_signal_frame(color, shift=0):
+    import cv2
+
+    hsv = np.full((480, 640, 3), (0, 0, 230), np.uint8)
+    hsv[177:182, 314+shift:328+shift] = (0, 0, 62)
+    if color:
+        x, hue = {'red': (316, 0), 'yellow': (320, 30), 'green': (325, 78)}[color]
+        hsv[178:181, x+shift-1:x+shift+2] = (hue, 170, 255)
+    return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
+
+
+@pytest.mark.parametrize('station', course.SIGNAL_METRES)
+def test_waiting_for_three_distinct_green_frames_at_same_housing(station):
+    from astra_driver.vision import measure
+
+    c = CourseController(scenario=True)
+    c.progress = max(0., station-7.)
+    c.light = 'red'
+    assert c.signal_speed(8.) == 0. and c.wait
+    for i, color in enumerate(['red', 'green', 'green', 'green']):
+        frame = _small_signal_frame(color)
+        light = measure(frame, school=True, near_signal=True)[2]
+        assert light is None
+        c.observe_light(light, True, frame, i*50_000_000)
+        if i < 3:
+            assert c.signal_speed(8.) == 0. and c.wait
+        else:
+            assert c.signal_speed(8.) > 0. and not c.wait
+
+
+def test_unrelated_or_intermittent_small_green_cannot_release_wait():
+    c = CourseController(scenario=True)
+    c.wait = True
+    for i, color, shift in [(1, 'green', 0), (2, 'green', 0), (3, 'green', 0),
+                            (4, 'yellow', 0), (5, 'green', 20), (6, 'green', 20),
+                            (7, 'green', 20), (8, 'green', 0), (9, 'green', 0),
+                            (9, 'green', 0), (10, None, 0), (11, 'green', 0),
+                            (12, 'green', 0), (24, 'green', 0)]:
+        c.observe_light(None, True, _small_signal_frame(color, shift), i*50_000_000)
+        assert c.light is None
+
+
+@pytest.mark.parametrize('blocked', ['bar', 'overhead', 'moving', 'outside', 'not_waiting'])
+def test_small_lamps_never_replace_confirmed_near_signal_or_start_wait(blocked):
+    c = CourseController(scenario=True)
+    c.wait = blocked != 'not_waiting'
+    if blocked == 'bar':
+        c.observed_bar_m = 297.
+    if blocked == 'moving':
+        c.speed = 1.
+    if blocked == 'overhead':
+        c.observe_light('red', True, None, 1)
+    for i, color in enumerate(['red', 'green', 'green', 'green']):
+        c.observe_light(None, blocked != 'outside', _small_signal_frame(color), i*50_000_000)
+        assert c.light is None
