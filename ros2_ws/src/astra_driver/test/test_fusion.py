@@ -133,3 +133,57 @@ def test_glare_exit_limits_steering_and_requires_fresh_paint(monkeypatch):
     assert c.turn_active and c.exit_frames == 3
     c.observe_turn(image)
     assert not c.turn_active and c.turn_index == 1
+
+
+def straight_course():
+    c = CourseController(scenario=True)
+    c.heading = 0.
+    c.turn_index = 8
+    c.progress = 2500.
+    c.visual_angle = 0.
+    for _ in range(8):
+        c.observe_glare_lane(stripe(0.), None)
+    assert c.fusion.angle is None
+    c.visual_angle = None
+    c.fusion.glare = True
+    return c
+
+
+def test_straight_prediction_slows_and_stops_without_observations():
+    c = straight_course()
+    c.local_position[1] = .1
+    for distance in range(1, 24):
+        c.local_position[0] = distance
+        c.progress += 1.
+        c.observe_glare_lane(LaneGap(), None)
+        assert c.fusion.mode == 'KF PREDICT'
+        speed, angle = c.drive()
+        assert angle < 0
+        assert speed == (3. if distance <= 7 else 1.6 if distance <= 22 else 0.)
+
+
+def test_straight_rejects_outlier_and_recovers_from_partial_right_edge():
+    c = straight_course()
+    c.observe_glare_lane(stripe(.98), None)
+    assert c.fusion.mode == 'KF PREDICT'
+    assert abs(c.fusion.angle) < .001
+    gap = LaneGap()
+    gap.right_stripe = [(x, -1.65, np.nan) for x in np.arange(3., 5., .1)]
+    gap.right_stripe.append((5., -.02, np.nan))
+    c.observe_glare_lane(gap, None)
+    assert c.fusion.mode == 'KF FRONT'
+    assert abs(c.fusion.angle) < .001
+
+
+def test_straight_hands_back_after_consistent_frames_and_resets_on_turn():
+    c = straight_course()
+    c.observe_glare_lane(LaneGap(), None)
+    c.fusion.glare = False
+    c.visual_angle = 0.
+    for _ in range(11):
+        c.progress += 1.
+        c.observe_glare_lane(stripe(0.), None)
+    assert c.fusion.angle is None
+    c.turn_active = True
+    c.observe_glare_lane(LaneGap(), None)
+    assert c.straight_tracker is None

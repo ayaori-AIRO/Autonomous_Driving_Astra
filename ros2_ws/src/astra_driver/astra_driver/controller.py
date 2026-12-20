@@ -8,6 +8,7 @@ from . import course
 from .turn import TurnView, wrap
 from .vision import WaitingSignal
 from .fusion import LaneFusion
+from .straight import StraightTracker
 
 
 CRUISE_SPEED = 8.0
@@ -24,6 +25,7 @@ class CourseController:
 
     def reset(self):
         self.fusion = LaneFusion()
+        self.straight_tracker = None
         self.exit_track = None
         self.track_m = -np.inf
         self.started_at = monotonic()
@@ -346,6 +348,14 @@ class CourseController:
                    and self.turn_index < len(course.TURNS)
                    and self.progress < course.TURNS[self.turn_index][0] - 8.)
         self.fusion.update(self, gap, rear, enabled)
+        # The long straight between the last left turn and the final right.
+        if (enabled and self.scenario and self.heading is not None
+                and self.turn_index == len(course.TURNS) - 1):
+            if self.straight_tracker is None:
+                self.straight_tracker = StraightTracker()
+            self.straight_tracker.update(self, gap, rear)
+        else:
+            self.straight_tracker = None
 
     def at_divided_crossing(self):
         return course.SIGNAL_METRES[1] - 4 <= self.progress <= course.SIGNAL_METRES[1] + 30
@@ -479,7 +489,8 @@ class CourseController:
             if overlay is not None:
                 overlay.selected = overlay.divided_centres
         elif self.fusion.angle is not None:
-            angle, speed = self.fusion.angle, 3.
+            angle = self.fusion.angle
+            speed = self.straight_tracker.speed_limit if self.straight_tracker else 3.
             if overlay is not None:
                 overlay.entry_path = None
                 overlay.selected = [(4.5, self.fusion.target)]
