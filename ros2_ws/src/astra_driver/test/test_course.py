@@ -167,3 +167,46 @@ def test_first_scenario_turn_tracks_exit_median_with_right_stripe_missing(monkey
     c.observe_turn(np.zeros((240, 320, 3), np.uint8))
     assert c.visual_angle is None
     assert c.drive()[1] < -.2
+
+
+@pytest.mark.parametrize('remaining,heading,offset,lane', [
+    (-.30, 0., .05, .05), (0., .20, .05, .05),
+    (0., 0., .55, .05), (0., 0., .05, None), (0., 0., .05, -.55),
+])
+def test_glare_exit_requires_sustained_alignment(monkeypatch, remaining, heading, offset, lane):
+    c = CourseController(scenario=True)
+    c.progress = course.TURNS[0][0] + 25.
+    c.turn_active, c.turn_sign = True, -1
+    c.entry_heading, c.heading = 0., -np.pi/2
+    c.lane = .05
+    rgb = np.zeros((240, 320, 3), np.uint8)
+    stripe = (np.array([0., 1.]), .05)
+    monkeypatch.setattr(c.turn_view, 'exit_centre', lambda bearing: stripe)
+    for _ in range(3):
+        c.observe_turn(rgb)
+    assert c.turn_active and c.exit_frames == 3
+
+    c.heading -= remaining
+    c.lane = lane
+    stripe = (np.array([-np.sin(heading), np.cos(heading)]), offset)
+    c.observe_turn(rgb)
+    assert c.turn_active and c.exit_frames == 0
+
+    c.heading, c.lane = -np.pi/2, .05
+    stripe = (np.array([0., 1.]), .05)
+    for _ in range(4):
+        c.observe_turn(rgb)
+    assert c.visual_angle is None and not c.turn_active and c.turn_index == 1
+    assert c.drive()[0] > 0.
+
+
+def test_short_median_in_glare_guides_steering_but_cannot_finish_turn():
+    c = CourseController(scenario=True)
+    c.progress = course.TURNS[0][0] + 17.
+    c.turn_active, c.turn_sign = True, -1
+    c.entry_heading, c.heading = 0., -1.43
+    c.lane = -.8
+    for _ in range(5):
+        c.observe_turn(np.zeros((240, 320, 3), np.uint8))
+    assert c.turn_active and c.exit_frames == 0
+    assert -.38 <= c.drive()[1] < -.15

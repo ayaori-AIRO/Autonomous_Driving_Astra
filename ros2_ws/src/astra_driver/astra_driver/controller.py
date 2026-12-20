@@ -253,13 +253,27 @@ class CourseController:
                     slope, intercept = np.polyfit(centres[:, 0], centres[:, 1], 1)
                     self.remember_finish_lane(slope, intercept)
             final_lane = self.finish_lane_errors()
+        median_aligned = False
         if self.scenario and self.turn_index == 0 and -.95 < remaining < .40:
             # In glare a right white stripe can vanish while the receiving
             # median is already visible. Follow its tangent and half-width.
             stripe = self.turn_view.exit_centre(remaining)
             if stripe is not None:
                 normal, offset = stripe
-                final_lane = (offset, atan2(-normal[0], normal[1]))
+                stripe_heading = atan2(-normal[0], normal[1])
+                final_lane = (offset, stripe_heading)
+                # Glare can hide the white edge for the entire next straight.
+                # Require agreement between IMU, stripe fit and near-lane centre
+                # before handing control back to lane following without a pair.
+                median_aligned = (self.visual_angle is None and abs(remaining) < .18
+                                  and abs(stripe_heading) < .10 and abs(offset) < .25
+                                  and self.lane is not None and abs(self.lane) < .25)
+            elif (self.visual_angle is None and -.35 < remaining < .15
+                  and self.lane is not None and self.lane < 0.):
+                # A short yellow segment may still locate the lane ahead even
+                # when glare prevents fitting its tangent. Steer toward that
+                # point without counting it as evidence that the turn is over.
+                entry_steer = float(np.clip(atan2(self.lane, 4.5) + .5*remaining, -.38, 0.))
         if final_lane is not None:
             offset, heading_error = final_lane
             self.turn_angle = float(np.clip(1.1*heading_error + atan2(offset, 3.), -.38, .38))
@@ -291,7 +305,7 @@ class CourseController:
         aligned = lane_found and abs(self.visual_angle) < .12 and abs(self.lane) < .65
         if follow_exit_borders:
             aligned = aligned and exit_observed and abs(self.lane) < .25
-        self.exit_frames = self.exit_frames + 1 if aligned else 0
+        self.exit_frames = self.exit_frames + 1 if aligned or median_aligned else 0
         if self.exit_frames >= 4:
             self.turn_active = False
             self.turn_index += 1
