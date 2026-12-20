@@ -93,3 +93,43 @@ def test_turn_exit_needs_four_aligned_frames_in_glare(monkeypatch):
     assert c.turn_active
     c.observe_turn(image)
     assert not c.turn_active and c.turn_index == 1
+
+
+def test_exit_fragments_follow_motion_reject_jumps_and_expire():
+    from astra_driver.turn import X, Y
+
+    c = CourseController(scenario=True)
+    c.progress = 315.
+    c.entry_heading = np.pi/2
+    view = c.turn_view
+    pieces = ((X > 3.) & (X < 4.)) | ((X > 5.) & (X < 6.))
+    view.yellow[:] = pieces & (abs(Y - 1.6) < .05)
+    offset, fresh = c.track_exit(0.)
+    assert fresh and np.isclose(offset, 1.6 - view.half_width)
+    c.local_position[1] += .2
+    c.progress += 1.
+    view.yellow[:] = pieces & (abs(Y - 2.88) < .05)
+    predicted, fresh = c.track_exit(0.)
+    assert not fresh and np.isclose(predicted, offset - .2)
+    view.yellow.fill(0)
+    c.progress += 2.1
+    assert c.track_exit(0.) == (None, False)
+
+
+def test_glare_exit_limits_steering_and_requires_fresh_paint(monkeypatch):
+    c = CourseController(scenario=True)
+    c.progress = 316.
+    c.turn_active, c.turn_sign = True, -1
+    c.entry_heading, c.heading = 0., -np.pi/2
+    c.fusion.glare = True
+    c.turn_view.last_angle = -.25
+    image = np.zeros((240, 320, 3), np.uint8)
+    samples = iter([.1, None, None, None, .1, .1, .1, .1])
+    monkeypatch.setattr(c.turn_view, 'exit_fragment_offset', lambda bearing: next(samples))
+    c.observe_turn(image)
+    assert np.isclose(c.turn_angle, -.195)
+    for _ in range(6):
+        c.observe_turn(image)
+    assert c.turn_active and c.exit_frames == 3
+    c.observe_turn(image)
+    assert not c.turn_active and c.turn_index == 1

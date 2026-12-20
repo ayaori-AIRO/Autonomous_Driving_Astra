@@ -24,6 +24,8 @@ class CourseController:
 
     def reset(self):
         self.fusion = LaneFusion()
+        self.exit_track = None
+        self.track_m = -np.inf
         self.started_at = monotonic()
         self.last_control = self.last_control_image = None
         self.feedback_limit = CRUISE_SPEED
@@ -126,6 +128,25 @@ class CourseController:
         if self.finish_bar_m is not None:
             return self.finish_bar_m - self.progress - FRONT_BUMPER_M - STOP_CLEARANCE_M
         return None
+
+    def track_exit(self, remaining):
+        """Track the exit lane centre on a fixed axis perpendicular to the exit."""
+        if self.progress - self.track_m > 3.:
+            self.exit_track = None
+        ref = self.entry_heading - pi/2
+        lateral = self.local_position @ np.array([-sin(ref), cos(ref)])
+        offset = self.turn_view.exit_fragment_offset(remaining)
+        fresh = False
+        if offset is not None:
+            observation = lateral + offset
+            if self.exit_track is None or abs(observation - self.exit_track) < .7:
+                self.exit_track = (observation if self.exit_track is None
+                                   else .78*self.exit_track + .22*observation)
+                self.track_m = self.progress
+                fresh = True
+        if self.exit_track is None:
+            return None, False
+        return self.exit_track - lateral, fresh
 
     def observe_turn(self, rgb, width=None, overlay=None, gap=None, depth_mm=None):
         if self.heading is None:
@@ -267,9 +288,18 @@ class CourseController:
             if stripe is not None:
                 normal, offset = stripe
                 final_lane = (offset, atan2(-normal[0], normal[1]))
+        tracked_offset, fresh = None, False
+        if (self.scenario and self.turn_index == 0 and -.83 < remaining < .4
+                and (self.fusion.glare or self.progress - self.track_m < 4.)):
+            tracked_offset, fresh = self.track_exit(remaining)
+            if tracked_offset is not None:
+                final_lane = (tracked_offset, remaining)
         if final_lane is not None:
             offset, heading_error = final_lane
             self.turn_angle = float(np.clip(1.1*heading_error + atan2(offset, 3.), -.38, .38))
+            if tracked_offset is not None:
+                last = self.turn_view.last_angle
+                self.turn_angle = float(np.clip(self.turn_angle, last - .055, last + .055))
             self.turn_view.last_angle = self.turn_angle
         elif entry_steer is not None:
             self.turn_angle = self.turn_view.last_angle = entry_steer
@@ -301,6 +331,9 @@ class CourseController:
         if (self.fusion.glare and self.turn_index == 0 and final_lane is not None
                 and abs(remaining) < .2 and abs(offset) < .38 and abs(heading_error) < .12):
             aligned = True
+        if tracked_offset is not None:
+            # Memory can guide steering, but only fresh paint confirms alignment.
+            aligned = fresh and abs(tracked_offset) < .24 and abs(remaining) < .10
         self.exit_frames = self.exit_frames + 1 if aligned else 0
         if self.exit_frames >= 4:
             self.turn_active = False

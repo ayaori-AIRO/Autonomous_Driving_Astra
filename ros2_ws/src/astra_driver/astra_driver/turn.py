@@ -272,6 +272,21 @@ class TurnView:
                 ends.append(x.max())
         return max(ends, default=None)
 
+    def exit_fragment_offset(self, bearing):
+        """Use short yellow fragments when glare breaks up the exit median."""
+        mask = self.yellow > 0
+        x, y = X[mask], Y[mask]
+        c, s = math.cos(bearing), math.sin(bearing)
+        along = x*c + y*s
+        across = y*c - x*s
+        valid = (along > 2.) & (along < 10.)
+        side = across[valid]
+        if (len(side) < 8 or np.ptp(along[valid]) <= .9
+                or np.ptp(np.percentile(side, [10, 90])) >= .95):
+            return None
+        # Favour the stripe nearer our lane when both yellow lines are visible.
+        return np.percentile(side, 28) - self.half_width
+
     def exit_centre(self, bearing):
         """Find a painted centreline parallel to the intended exit, in camera coordinates."""
         contours, _ = cv2.findContours(self.yellow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
