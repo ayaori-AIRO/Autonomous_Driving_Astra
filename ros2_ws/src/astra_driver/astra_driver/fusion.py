@@ -5,6 +5,7 @@ from math import atan2, cos, sin
 import cv2
 import numpy as np
 
+from .dashboard import header
 from .vision import LaneGap, ground_markings, lane_masks, recover_shaded_paint, asphalt_mask
 
 
@@ -138,10 +139,12 @@ class LaneFusion:
         self.angle = float(np.clip(atan2(5*y, 4.5**2+y*y), -.28, .28))
 
     def panel(self, height, rear_rgb):
-        canvas = np.full((height, 320, 3), (29, 26, 23), np.uint8)
+        canvas = np.empty((height, 320, 3), np.uint8)
+        cv2.rectangle(canvas, (0, 0), (319, height-1), (35, 24, 16), -1)
+
         def label(s, y, colour=(230, 230, 230)):
             cv2.putText(canvas, s, (10, y), cv2.FONT_HERSHEY_SIMPLEX, .48, colour, 1, cv2.LINE_AA)
-        label('REAR / ' + ('ASSIST' if 'REAR' in self.mode else 'STANDBY'), 21)
+        canvas[:30] = header(320, '후방 카메라', '보정 중' if 'REAR' in self.mode else '대기 중')
         if rear_rgb is not None:
             view = cv2.cvtColor(rear_rgb, cv2.COLOR_RGB2BGR)
             if self.mask is not None:
@@ -149,10 +152,8 @@ class LaneFusion:
             canvas[30:270] = cv2.resize(view, (320, 240))
         else:
             label('No recent rear frame', 145)
-        label('ROAD GLARE  ' + ('ON' if self.glare else 'OFF'), 297,
-              (50, 180, 255) if self.glare else (190, 190, 190))
+        canvas[270:300] = header(320, '차로 중심 추정', 'TOP VIEW')
         label(self.mode, 322)
-        label('LANE CENTRE / TOP VIEW', 355)
         mid = (height+325)//2
         scale = (height-410)/20.
         for i in range(-8, 9, 2):

@@ -16,7 +16,7 @@ from .controller import CourseController
 from .vision import LaneGap, lane_masks, measure, recover_shaded_paint
 from .missions import MissionControl
 from .overlay import LaneOverlay
-from .score_view import DEFAULT_RESULT, ScoreBoard
+from .dashboard import dashboard
 
 
 class Driver(Node):
@@ -42,9 +42,7 @@ class Driver(Node):
         self.create_subscription(Imu, '/imu/data', self.imu, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/odom', self.odom, qos_profile_sensor_data)
         self.course = CourseController(scenario=self.missions is not None)
-        result_path = self.declare_parameter('result_path', DEFAULT_RESULT).value
-        self.board = ScoreBoard(result_path) if self.display else None
-        self.camera_grid = self.shown_panel = None
+        self.camera_grid = None
         self.pending_display = None
         self.last_render = -float('inf')
         self.capture_delay = 0.
@@ -57,10 +55,7 @@ class Driver(Node):
 
     def odom(self, m):
         p = m.pose.pose.position
-        round_start = self.course.started_at
         self.course.wheel_motion(p.x, p.y, m.twist.twist.linear.x)
-        if self.board and round_start != self.course.started_at:
-            self.board.reset()
         self.last_odom = monotonic()
 
     def cache_rear(self, m):
@@ -146,10 +141,6 @@ class Driver(Node):
         self.steer = msg.steering_angle
         self.pub.publish(msg)
         if frame:
-            stamp = frame[-1]
-            self.board.observe(stamp.sec + stamp.nanosec*1e-9, self.course, self.missions)
-            # Under load, keep scoring each frame but spare the next control
-            # cycle the cost of rebuilding all four panels.
             # Reserve CPU for sensing and steering. Only the preview is
             # rate-limited, never the RGB/depth stream or mission decisions.
             preview_period = .5 if now - self.last_image > .14 else .08
@@ -180,10 +171,7 @@ class Driver(Node):
             legacy = cv2.merge((legacy_white, legacy_markings, legacy_markings))
             markings = enhanced_white | enhanced_yellow
             enhanced_rgb = cv2.merge((markings, markings, enhanced_white))
-            enhanced = overlay.draw(enhanced_rgb, pitch, self.course, msg.speed, msg.steering_angle)
-            if scenario:
-                cv2.putText(enhanced, self.missions.reason, (10, 103), cv2.FONT_HERSHEY_SIMPLEX,
-                            .7, (0, 220, 255), 2)
+            enhanced = overlay.draw(enhanced_rgb, pitch, msg.speed, msg.steering_angle)
             fusion = self.course.fusion
             if fusion.region is not None:
                 x, y, w, h = fusion.region
@@ -192,17 +180,11 @@ class Driver(Node):
             if scenario:
                 side = fusion.panel(self.camera_grid.shape[0], self.rear_rgb)
                 self.camera_grid = cv2.hconcat((self.camera_grid, side))
+            panel = dashboard(self.camera_grid.shape[0], self.course, self.missions,
+                              msg.speed, msg.steering_angle)
+            cv2.imshow('Astra | driving cameras', cv2.hconcat((self.camera_grid, panel)))
         if self.camera_grid is not None:
-            self.board.poll(monotonic())
-            panel = self.board.panel(self.camera_grid.shape[0])
-            if frame or panel is not self.shown_panel:
-                cv2.imshow('Astra | driving cameras', cv2.hconcat((self.camera_grid, panel)))
-                self.shown_panel = panel
-            key = cv2.waitKey(1) & 255
-            if key == ord('j'):
-                self.board.offset = min(self.board.offset+1, max(0, len(self.board.events)-max(1,(panel.shape[0]-346)//70)))
-            elif key == ord('k'):
-                self.board.offset = max(0, self.board.offset-1)
+            cv2.waitKey(1)
         self.get_logger().info(
             f'elapsed={self.course.elapsed_text}, {self.course.progress:.1f} m, v={self.course.speed:.1f}, '
             f'turn={self.course.turn_index}/{self.course.turn_active}, angle={self.steer:.4f}, cap={self.course.feedback_limit:.2f}, light={self.course.light}, wait={self.course.wait}, command={msg.speed:.1f}, mission={self.missions.reason if self.missions else "off"}',
