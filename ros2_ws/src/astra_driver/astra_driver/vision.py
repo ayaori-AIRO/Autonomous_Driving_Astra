@@ -546,3 +546,31 @@ def recover_shaded_paint(rgb):
     result = rgb.copy()
     result[h//2:] = cv2.convertScaleAbs(rgb[h//2:], alpha=min(2.6, 65./max(1., level)))
     return result
+
+
+def approach_paint_distance(yellow, depth_mm):
+    """Farthest continuous stretch of centre paint before the sixth crossing.
+
+    The actual stop stripe can be thinner than a pixel at this range. Only
+    advance over a section still bordered by the yellow median on our left.
+    """
+    h, w = yellow.shape
+    top = int(.43*h)
+    rows, cols = np.nonzero(yellow[top:, :w//2])
+    rows += top
+    z = depth_mm[rows, cols].astype(float)*.001
+    down = (rows-h/2)/(w/2)
+    tilt = np.deg2rad(5.)
+    forward = 1.4 + z*(np.cos(tilt) - down*np.sin(tilt))
+    height = 1.2 - z*(np.sin(tilt) + down*np.cos(tilt))
+    left = z*(w/2-cols)/(w/2)
+    valid = ((forward >= 3.) & (forward <= 21.) & (abs(height) < .65)
+             & (left > .45) & (left < 2.8))
+    bins, counts = np.unique(np.floor(forward[valid]*2), return_counts=True)
+    bins = bins[counts >= 3]
+    if not len(bins) or bins[0] > 9:
+        return None
+    run = np.split(bins, np.flatnonzero(np.diff(bins) > 2)+1)[0]
+    if len(run) < 6:
+        return None
+    return float(run[-1]/2)

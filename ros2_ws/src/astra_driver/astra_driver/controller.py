@@ -6,7 +6,7 @@ import numpy as np
 
 from . import course
 from .turn import TurnView, wrap
-from .vision import WaitingSignal
+from .vision import WaitingSignal, approach_paint_distance
 from .fusion import LaneFusion
 from .straight import StraightTracker
 
@@ -48,6 +48,7 @@ class CourseController:
         self.turn_angle = self.visual_angle = None
         self.lane = self.line = self.light = None
         self.signal_station = self.observed_bar_m = None
+        self.sixth_paint_m = self.sixth_candidate_m = None
         self.waiting_signal = None
         self.saw_near_lamp = False
         self.crossed_until = self.straight_until = -1.
@@ -360,6 +361,22 @@ class CourseController:
     def at_divided_crossing(self):
         return course.SIGNAL_METRES[1] - 4 <= self.progress <= course.SIGNAL_METRES[1] + 30
 
+    def observe_sixth_approach(self, yellow, depth_mm):
+        station = course.SIGNAL_METRES[-1]
+        if (not self.scenario or self.turn_index != course.RIGHT_TURN_AT_SIGNAL[station]
+                or not -20. < station - self.progress < 28. or depth_mm is None):
+            self.sixth_candidate_m = self.sixth_paint_m = None
+            return
+        distance = approach_paint_distance(yellow, depth_mm)
+        if distance is None:
+            self.sixth_candidate_m = None
+            return
+        candidate = self.progress + distance
+        if (self.sixth_candidate_m is not None and abs(candidate - self.sixth_candidate_m) < 1.5
+                and candidate < station + 20.):
+            self.sixth_paint_m = candidate
+        self.sixth_candidate_m = candidate
+
     def observe_light(self, light, near_signal, rgb, stamp_ns):
         self.light = light
         if near_signal and light is not None:
@@ -395,7 +412,12 @@ class CourseController:
         if station is None:
             return speed
         gap = station - self.progress
-        if self.line is not None and abs(self.line - gap) < 12.:
+        sixth = self.scenario and station == course.SIGNAL_METRES[-1]
+        # The confirmed approach paint can extend beyond the nominal odometer
+        # window. Accept a bar near the end of that paint even on a long lap.
+        near_paint = (sixth and self.sixth_paint_m is not None and self.line is not None
+                      and abs(self.progress + self.line - self.sixth_paint_m) < 5.)
+        if self.line is not None and (abs(self.line - gap) < 12. or near_paint):
             measured = self.progress + self.line
             if self.observed_bar_m is None or abs(measured - self.observed_bar_m) < 3.:
                 self.observed_bar_m = measured
@@ -423,6 +445,12 @@ class CourseController:
             # Without a visual fix the course station is only approximate.
             target = 7. if self.observed_bar_m is None else FRONT_BUMPER_M + STOP_CLEARANCE_M
             room = distance - target
+            if sixth and self.observed_bar_m is None and self.sixth_paint_m is not None:
+                # Creep only as far as confirmed paint. A measured stop bar
+                # always takes precedence, including after it leaves the image.
+                room = max(room, self.sixth_paint_m - self.progress
+                           - FRONT_BUMPER_M - STOP_CLEARANCE_M)
+                speed = min(speed, TURN_SPEED)
             braking = .10*self.speed**2 + .10*abs(self.speed)
             if room <= max(.15, braking):
                 return 0.

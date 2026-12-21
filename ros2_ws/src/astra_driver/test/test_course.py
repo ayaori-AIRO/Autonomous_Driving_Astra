@@ -308,3 +308,64 @@ def test_small_lamps_never_replace_confirmed_near_signal_or_start_wait(blocked):
     for i, color in enumerate(['red', 'green', 'green', 'green']):
         c.observe_light(None, blocked != 'outside', _small_signal_frame(color), i*50_000_000)
         assert c.light is None
+
+
+def sixth_approach_image():
+    # Project a continuous stripe 1.1 m to the left onto the front camera.
+    yellow = np.zeros((480, 640), np.uint8)
+    depth = np.zeros_like(yellow, dtype=np.uint16)
+    tilt = np.deg2rad(5.)
+    for row in range(236, 425):
+        z = 1.2/(np.sin(tilt) + (row-240)/320*np.cos(tilt))
+        u = round(320 - 320*1.1/z)
+        yellow[row, u:u+4] = 255
+        depth[row, u:u+4] = round(z*1000)
+    return yellow, depth
+
+
+@pytest.mark.parametrize('light', ['yellow', 'red'])
+def test_sixth_approaches_confirmed_paint_then_brakes_at_bar(light):
+    c = CourseController(scenario=True)
+    c.turn_index = 8
+    c.progress = 2797.
+    c.light = light
+    yellow, depth = sixth_approach_image()
+    c.observe_sixth_approach(yellow, depth)
+    assert c.signal_speed(6.) == 0.
+    c.observe_sixth_approach(yellow, depth)
+    assert 0. < c.signal_speed(6.) <= 2.8
+    assert c.wait
+    # At 2801 m the stop bar is still 16 m ahead, outside the old gate.
+    c.progress = 2801.
+    c.line = 16.
+    assert c.signal_speed(6.) > 0.
+    assert c.observed_bar_m == 2817.
+    c.progress = 2813.95
+    c.line = None
+    assert c.signal_speed(6.) == 0.
+    c.light = 'green'
+    assert c.signal_speed(6.) > 0. and not c.wait
+
+
+def test_sixth_no_advance_on_missing_depth_or_isolated_distant_paint():
+    c = CourseController(scenario=True)
+    c.turn_index, c.progress, c.light = 8, 2797., 'red'
+    yellow, depth = sixth_approach_image()
+    for image in (np.zeros_like(depth), np.where(depth > 8000, depth, 0)):
+        for _ in range(3):
+            c.observe_sixth_approach(yellow, image)
+            assert c.signal_speed(6.) == 0.
+            assert c.sixth_paint_m is None
+
+
+@pytest.mark.parametrize('idx', range(5))
+def test_earlier_signals_keep_original_fallback(idx):
+    c = CourseController(scenario=True)
+    c.turn_index = course.RIGHT_TURN_AT_SIGNAL.get(course.SIGNAL_METRES[idx], 0)
+    c.progress = max(0., course.SIGNAL_METRES[idx] - 7.)
+    c.light = 'red'
+    yellow, depth = sixth_approach_image()
+    for _ in range(3):
+        c.observe_sixth_approach(yellow, depth)
+        assert c.sixth_paint_m is None
+        assert c.signal_speed(6.) == 0.

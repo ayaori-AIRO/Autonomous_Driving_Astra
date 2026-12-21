@@ -116,6 +116,7 @@ class Driver(Node):
             near_signal=near_signal)
         self.course.visual_angle = angle
         self.course.lane, self.course.line = lane, line
+        self.course.observe_sixth_approach(yellow, depth_mm)
         self.course.observe_light(light, near_signal, road_rgb, stamp_ns)
         if self.missions is not None:
             self.course.fusion.detect(rgb, stamp_ns*1e-9)
